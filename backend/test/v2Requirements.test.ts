@@ -151,6 +151,7 @@ describe('MembaPay v2 — Nullable member default amount & overdue SMS stop cond
       updatedAt: new Date(),
     } as never);
     const queryRawSpy = vi.spyOn(prismaMod.prisma, '$queryRaw').mockResolvedValue([]);
+    const findFirstSpy = vi.spyOn(prismaMod.prisma.member, 'findFirst').mockResolvedValue(null);
     const auditSpy = vi.spyOn(prismaMod.prisma.auditLog, 'create').mockResolvedValue({} as never);
     const idsMod = await import('../src/lib/ids');
     const seqSpy = vi.spyOn(idsMod, 'nextMemberNumber').mockResolvedValue('MBP-000010');
@@ -165,8 +166,15 @@ describe('MembaPay v2 — Nullable member default amount & overdue SMS stop cond
     expect(dto.defaultAmountMinor).toBeNull();
     expect(dto.preferredLanguage).toBe('om');
 
+    // Rejects duplicate phone number
+    findFirstSpy.mockResolvedValueOnce({ id: 'existing-member' } as never);
+    await expect(
+      createMember({ fullName: 'Duplicate Phone', phoneNumber: '0911223344', defaultAmountMinor: null }, { adminId: 'admin-1' }),
+    ).rejects.toThrow('A member with this phone number already exists');
+
     createSpy.mockRestore();
     findUniqueSpy.mockRestore();
+    findFirstSpy.mockRestore();
     queryRawSpy.mockRestore();
     auditSpy.mockRestore();
     seqSpy.mockRestore();

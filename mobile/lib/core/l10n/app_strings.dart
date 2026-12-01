@@ -112,4 +112,8 @@ class AppStrings {
   String get daysOverdue => isOm ? 'guyyaa darbe' : 'days overdue';
   String get principal => isOm ? 'Bu’uura' : 'Principal';
   String get total => isOm ? 'Waliigala' : 'Total';
+  String get deleteMember => isOm ? 'Miseensa Haqi' : 'Delete Member';
+  String get deleteMemberConfirm => isOm
+      ? 'Miseensa kanaa fi ragaalee isaa (kaffaltii, sagantaa, adabbii, SMS) hunda dhaabbataan haquu barbaaddaa?'
+      : 'Permanently delete this member and all their payments, schedules, penalties, and SMS logs?';
 }

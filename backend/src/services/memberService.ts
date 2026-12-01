@@ -171,6 +171,14 @@ export async function createMember(
   const phone = normalisePhone(input.phoneNumber);
   if (!phone.ok) throw errors.validation(phone.reason, [{ field: 'phoneNumber', message: phone.reason }]);
 
+  const existingPhone = await prisma.member.findFirst({
+    where: { phoneNumber: phone.gateway },
+    select: { id: true },
+  });
+  if (existingPhone) {
+    throw errors.duplicate('A member with this phone number already exists', { field: 'phoneNumber' });
+  }
+
   let alt: string | null = null;
   if (input.alternativePhoneNumber) {
     const altPhone = normalisePhone(input.alternativePhoneNumber);
@@ -226,6 +234,13 @@ export async function updateMember(
   if (input.phoneNumber !== undefined) {
     const phone = normalisePhone(input.phoneNumber);
     if (!phone.ok) throw errors.validation(phone.reason, [{ field: 'phoneNumber', message: phone.reason }]);
+    const existingPhone = await prisma.member.findFirst({
+      where: { phoneNumber: phone.gateway, id: { not: id } },
+      select: { id: true },
+    });
+    if (existingPhone) {
+      throw errors.duplicate('A member with this phone number already exists', { field: 'phoneNumber' });
+    }
     data.phoneNumber = phone.gateway;
   }
   if (input.alternativePhoneNumber !== undefined) {
@@ -312,8 +327,8 @@ export async function restoreMember(
 }
 
 /**
- * Deletion is only possible for members with zero financial records.
- * Everything else is archived (see archiveMember).
+ * Permanently deletes a member and all associated records (receipts, penalties,
+ * payments, occurrences, schedules, and SMS logs) inside a single transaction.
  */
 export async function deleteMember(
   id: string,
@@ -322,27 +337,31 @@ export async function deleteMember(
   const member = await prisma.member.findUnique({ where: { id } });
   if (!member) throw errors.notFound('Member not found');
 
-  const [payments, schedules, penalties, sms] = await Promise.all([
-    prisma.payment.count({ where: { memberId: id } }),
-    prisma.paymentSchedule.count({ where: { memberId: id } }),
-    prisma.penalty.count({ where: { memberId: id } }),
-    prisma.smsLog.count({ where: { memberId: id } }),
-  ]);
-  if (payments || schedules || penalties || sms) {
-    throw errors.conflict(
-      'Member has financial or messaging records and cannot be deleted. Archive the member instead.',
-      { payments, schedules, penalties, sms },
-    );
-  }
+  await withTransaction(async (tx) => {
+    const memberPayments = await tx.payment.findMany({
+      where: { memberId: id },
+      select: { id: true },
+    });
+    const paymentIds = memberPayments.map((p) => p.id);
+    if (paymentIds.length) {
+      await tx.paymentReceipt.deleteMany({ where: { paymentId: { in: paymentIds } } });
+    }
+    await tx.penalty.deleteMany({ where: { memberId: id } });
+    await tx.payment.deleteMany({ where: { memberId: id } });
+    await tx.scheduleOccurrence.deleteMany({ where: { memberId: id } });
+    await tx.paymentSchedule.deleteMany({ where: { memberId: id } });
+    await tx.smsLog.deleteMany({ where: { memberId: id } });
+    await tx.member.delete({ where: { id } });
 
-  await prisma.member.delete({ where: { id } });
-  await recordAudit({
-    adminId: ctx.adminId,
-    action: 'MEMBER_DELETED',
-    entityType: 'member',
-    entityId: id,
-    before: { ...member },
-    ip: ctx.ip,
+    await recordAudit({
+      adminId: ctx.adminId,
+      action: 'MEMBER_DELETED',
+      entityType: 'member',
+      entityId: id,
+      before: { ...member },
+      ip: ctx.ip,
+      userAgent: ctx.userAgent,
+    });
   });
 }
 

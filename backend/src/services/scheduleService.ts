@@ -204,11 +204,13 @@ async function insertOccurrence(
   if (exists) return null;
   if (schedule.endDate && compareDates(dueDate, toCalendarDate(schedule.endDate)) > 0) return null;
 
-  const sequence = schedule.sequenceCounter + 1;
-  await tx.paymentSchedule.update({
+  const updatedSched = await tx.paymentSchedule.update({
     where: { id: schedule.id },
-    data: { sequenceCounter: sequence },
+    data: { sequenceCounter: { increment: 1 } },
+    select: { sequenceCounter: true },
   });
+  const sequence = updatedSched.sequenceCounter;
+  schedule.sequenceCounter = sequence;
   const occurrence = await tx.scheduleOccurrence.create({
     data: {
       scheduleId: schedule.id,

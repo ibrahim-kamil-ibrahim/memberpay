@@ -171,9 +171,11 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
                                       labelText: 'Member Status',
                                       prefixIcon: Icon(Icons.verified_user_outlined),
                                     ),
-                                    items: const [
-                                      DropdownMenuItem(value: 'ACTIVE', child: Text('ACTIVE')),
-                                      DropdownMenuItem(value: 'INACTIVE', child: Text('INACTIVE')),
+                                    items: [
+                                      const DropdownMenuItem(value: 'ACTIVE', child: Text('ACTIVE')),
+                                      const DropdownMenuItem(value: 'INACTIVE', child: Text('INACTIVE')),
+                                      if (isEdit || _status == 'ARCHIVED')
+                                        const DropdownMenuItem(value: 'ARCHIVED', child: Text('ARCHIVED')),
                                     ],
                                     onChanged: (v) => setState(() => _status = v ?? 'ACTIVE'),
                                   ),

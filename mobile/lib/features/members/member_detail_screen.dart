@@ -160,15 +160,23 @@ class _MemberDetailScreenState extends State<MemberDetailScreen> {
                       ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('Enter a valid amount')));
                       return;
                     }
-                    await sl<PaymentsRepository>().createSchedule({
-                      'memberId': widget.memberId,
-                      'amountMinor': minor,
-                      'startDate': startCtrl.text.trim(),
-                      'recurrenceType': recurrence,
-                      if (recurrence == 'MONTHLY') 'intervalMonths': intervalMonths,
-                      'gracePeriodDays': int.tryParse(graceCtrl.text) ?? 0,
-                    });
-                    if (ctx.mounted) Navigator.pop(ctx, true);
+                    try {
+                      await sl<PaymentsRepository>().createSchedule({
+                        'memberId': widget.memberId,
+                        'amountMinor': minor,
+                        'startDate': startCtrl.text.trim(),
+                        'recurrenceType': recurrence,
+                        if (recurrence == 'MONTHLY') 'intervalMonths': intervalMonths,
+                        'gracePeriodDays': int.tryParse(graceCtrl.text) ?? 0,
+                      });
+                      if (ctx.mounted) Navigator.pop(ctx, true);
+                    } catch (e) {
+                      if (ctx.mounted) {
+                        ScaffoldMessenger.of(ctx).showSnackBar(
+                          SnackBar(content: Text(e.toString()), backgroundColor: AppColors.danger),
+                        );
+                      }
+                    }
                   },
                 ),
               ],
