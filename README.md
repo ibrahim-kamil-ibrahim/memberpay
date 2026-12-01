@@ -51,6 +51,18 @@ Output APK: `mobile/build/app/outputs/flutter-apk/app-release.apk`.
 4. Place Nginx or Caddy in front of port `4000` for HTTPS termination.
 5. Database backups: run `npm run backup` (uses `pg_dump`).
 
+## Deploy to Render (hosted, no Docker)
+The repo root contains a `render.yaml` Blueprint that provisions the API web
+service plus a managed PostgreSQL database:
+
+1. Render Dashboard → **New → Blueprint** → select this repo → **Apply**.
+2. Copy `SETUP_TOKEN` from the service's Environment tab and create the first
+   admin via `POST /api/v1/auth/setup` (see guide).
+3. Health check: `https://membapay-api.onrender.com/api/v1/healthz`.
+
+Full walkthrough, environment variable reference, free-plan limits and
+troubleshooting: [`docs/RENDER_DEPLOY.md`](docs/RENDER_DEPLOY.md).
+
 ## SMS Provider Configuration
 By default, MembaPay uses `ConsoleSmsAdapter` (logs messages to `sms_logs` without live carrier delivery). To enable live SMS delivery, configure your Ethiopian or HTTP SMS gateway endpoint, auth type, sender ID, and API key in **Settings -> SMS Provider Configuration** (credentials remain on the backend only).
 

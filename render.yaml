@@ -1,0 +1,64 @@
+# MembaPay — Render Blueprint
+# Creates the API web service + a managed PostgreSQL database from one file.
+# Full walkthrough: docs/RENDER_DEPLOY.md
+#
+# Deploy: Render Dashboard → New → Blueprint → select this repo (render.yaml
+# is detected automatically) → Review & Apply.
+#
+# NOTE ON THE FREE DATABASE: Free Render Postgres instances expire 30 days
+# after creation (14-day grace period, then deletion with data). Upgrade
+# membapay-db to a paid plan (e.g. 0.1c-256mb) for anything long-lived.
+
+databases:
+  - name: membapay-db
+    plan: free # 1 GB, expires after 30 days — see note above
+    databaseName: membapay
+    user: membapay
+
+services:
+  - type: web
+    name: membapay-api
+    runtime: node
+    plan: free # 0.1 CPU / 512 MB; sleeps after 15 min of inactivity
+    branch: main
+    rootDir: backend # monorepo: build the backend/ subdirectory
+    # Migrations run on every deploy (prisma migrate deploy is idempotent),
+    # then TypeScript is compiled to dist/ which `npm start` runs.
+    buildCommand: npm ci && npx prisma generate && npx prisma migrate deploy && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/v1/healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      # Render injects PORT itself; the server binds to it (src/index.ts).
+      - key: DATABASE_URL
+        fromDatabase:
+          name: membapay-db
+          property: connectionString
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      # One-time token for creating the first admin (POST /api/v1/auth/setup).
+      # Copy its generated value from the service's Environment tab.
+      - key: SETUP_TOKEN
+        generateValue: true
+      - key: BASE_URL
+        value: https://membapay-api.onrender.com
+      # Postgres-backed job queue runs in-process — no Redis/worker needed.
+      - key: QUEUE_BACKEND
+        value: postgres
+      - key: WORKER_ENABLED
+        value: "true"
+      # Render terminates TLS and proxies requests; trust it so rate limiting
+      # sees real client IPs instead of the proxy address.
+      - key: TRUST_PROXY
+        value: "true"
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: APP_TIMEZONE
+        value: Africa/Addis_Ababa
+      - key: LOG_LEVEL
+        value: info
