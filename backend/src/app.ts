@@ -1,0 +1,73 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import compression from 'compression';
+import swaggerUi from 'swagger-ui-express';
+import { env } from './config/env';
+import { prisma } from './db/prisma';
+import { requestContext } from './middleware/requestContext';
+import { apiLimiter } from './middleware/rateLimit';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import { openApiSpec } from './docs/openapi';
+
+import authRoutes from './routes/auth';
+import dashboardRoutes from './routes/dashboard';
+import memberRoutes from './routes/members';
+import scheduleRoutes from './routes/schedules';
+import paymentRoutes from './routes/payments';
+import penaltyRoutes from './routes/penalties';
+import smsRoutes from './routes/sms';
+import reportRoutes from './routes/reports';
+import settingsRoutes from './routes/settings';
+import adminRoutes from './routes/admin';
+
+export function createApp(): express.Express {
+  const app = express();
+
+  if (env.TRUST_PROXY === 'true') {
+    app.set('trust proxy', 1);
+  }
+
+  app.use(helmet());
+  const origins = env.CORS_ORIGINS === '*' ? '*' : env.CORS_ORIGINS.split(',').map((s) => s.trim());
+  app.use(cors({ origin: origins, credentials: true }));
+  app.use(compression());
+  app.use(express.json({ limit: '5mb' }));
+  app.use(requestContext);
+  app.use('/api/', apiLimiter);
+
+  app.get('/api/v1/healthz', async (_req, res) => {
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      res.json({
+        success: true,
+        data: { ok: true, db: 'up', environment: env.NODE_ENV, timezone: env.APP_TIMEZONE },
+      });
+    } catch {
+      res.status(503).json({
+        success: false,
+        error: { code: 'DB_UNAVAILABLE', message: 'Database health check failed' },
+      });
+    }
+  });
+
+  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openApiSpec));
+  app.get('/api/docs.json', (_req, res) => res.json(openApiSpec));
+
+  app.use('/api/v1/auth', authRoutes);
+  app.use('/api/v1/dashboard', dashboardRoutes);
+  app.use('/api/v1/members', memberRoutes);
+  app.use('/api/v1/schedules', scheduleRoutes);
+  app.use('/api/v1/payments', paymentRoutes);
+  app.use('/api/v1/penalties', penaltyRoutes);
+  app.use('/api/v1/sms', smsRoutes);
+  app.use('/api/v1/reports', reportRoutes);
+  app.use('/api/v1/settings', settingsRoutes);
+  app.use('/api/v1/admin', adminRoutes);
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  return app;
+}
+

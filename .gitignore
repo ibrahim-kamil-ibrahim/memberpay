@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Compiled build output
+dist/
+backend/logs/
+
+# Secrets — real environment files are never committed
+.env
+.env.*
+!.env.example
+
+# Logs and ad-hoc output from local runs
+*.log
+server_output.txt
+tsc_out.txt
+tsc_output.txt
+tsc_errors.txt
+
+# Stray files from local experiments and stale duplicates of src/routes
+server.js
+start_server.js
+run.js
+fix.py
+fix_imports.py
+fix_server.py
+runscript.py
+console.error*
+backend/routes/
+
+# IDE / OS
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

@@ -1,0 +1,49 @@
+import 'dotenv/config';
+import { z } from 'zod';
+
+const EnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().positive().default(4000),
+  DATABASE_URL: z.string().min(1),
+  REDIS_URL: z.string().optional(),
+  QUEUE_BACKEND: z.enum(['postgres', 'bullmq']).default('postgres'),
+  WORKER_ENABLED: z.enum(['true', 'false']).default('true'),
+
+  JWT_ACCESS_SECRET: z.string().min(16),
+  JWT_REFRESH_SECRET: z.string().min(16),
+  JWT_ACCESS_TTL: z.string().default('30m'),
+  JWT_REFRESH_TTL: z.string().default('30d'),
+
+  CORS_ORIGINS: z.string().default('*'),
+  TRUST_PROXY: z.enum(['true', 'false']).default('false'),
+  LOG_LEVEL: z.string().default('info'),
+
+  APP_TIMEZONE: z.string().default('Africa/Addis_Ababa'),
+  CURRENCY: z.string().default('ETB'),
+  CURRENCY_SYMBOL: z.string().default('Birr'),
+
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().default(60_000),
+  RATE_LIMIT_MAX: z.coerce.number().default(300),
+  AUTH_RATE_LIMIT_MAX: z.coerce.number().default(8),
+  MAX_LOGIN_ATTEMPTS: z.coerce.number().default(5),
+  LOGIN_LOCK_MINUTES: z.coerce.number().default(15),
+
+  BASE_URL: z.string().default('http://localhost:4000'),
+  SETUP_TOKEN: z.string().optional(),
+});
+
+export type Env = z.infer<typeof EnvSchema>;
+
+function load(): Env {
+  const parsed = EnvSchema.safeParse(process.env);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('\n  ');
+    throw new Error(`Invalid environment configuration:\n  ${issues}`);
+  }
+  return parsed.data;
+}
+
+export const env: Env = load();
+
+export const isProd = env.NODE_ENV === 'production';
+export const isTest = env.NODE_ENV === 'test';

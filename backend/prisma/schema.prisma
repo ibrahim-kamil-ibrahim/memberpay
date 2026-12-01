@@ -1,0 +1,500 @@
+// MembaPay — PostgreSQL schema
+// Money is NEVER stored as floating point: all monetary columns are BIGINT minor
+// units (1/100 of a Birr) — e.g. 1250 = 12.50 ETB.
+// Calendar dates (due dates, penalty days) are stored as DATE and are always
+// handled as UTC-midnight instants representing a calendar day in the
+// configured timezone (default: Africa/Addis_Ababa).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum MemberStatus {
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+enum RecurrenceType {
+  ONE_TIME // single occurrence
+  DAILY
+  WEEKLY
+  MONTHLY
+  CUSTOM // custom interval / day-of-month configuration
+  EXPLICIT_DATES // administrator picks each due date individually
+}
+
+enum ScheduleStatus {
+  ACTIVE
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum OccurrenceStatus {
+  OPEN
+  PARTIALLY_PAID
+  PAID
+  CANCELLED
+  WRITTEN_OFF
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  MOBILE_MONEY
+  OTHER
+}
+
+enum PenaltyMethod {
+  NONE
+  FIXED_DAILY
+  PROGRESSIVE_DAILY
+  CUSTOM_RULE
+  FIXED_ONE_TIME
+}
+
+enum PenaltyFrequency {
+  DAILY
+  WEEKLY
+  ONCE
+}
+
+enum PenaltyStatus {
+  APPLIED
+  PARTIALLY_WAIVED
+  FULLY_WAIVED
+  CANCELLED
+}
+
+enum SmsType {
+  DUE_REMINDER
+  DUE_TODAY
+  OVERDUE
+  PENALTY
+  BALANCE_UPDATE
+  PAYMENT_CONFIRMATION
+  SCHEDULE_CHANGE
+  MANUAL
+}
+
+enum SmsStatus {
+  PENDING
+  QUEUED
+  SENT
+  DELIVERED
+  FAILED
+  CANCELLED
+}
+
+enum JobType {
+  DUE_REMINDER_SCAN
+  DUE_TODAY_SCAN
+  OVERDUE_PENALTY_SCAN
+  OVERDUE_SMS_SCAN
+  SEND_SMS
+  GENERATE_OCCURRENCES
+  RETRY_FAILED_SMS
+  DAILY_ROLLOVER
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+// ---------------------------------------------------------------------------
+// 1. admins — exactly one administrator, enforced at database level
+// ---------------------------------------------------------------------------
+
+model Admin {
+  id                 String    @id @default(uuid()) @db.Uuid @map("id")
+  username           String    @unique @map("username")
+  email              String?   @unique @map("email")
+  fullName           String    @map("full_name")
+  passwordHash       String    @map("password_hash")
+  isActive           Boolean   @default(true) @map("is_active")
+  mustChangePassword Boolean   @default(false) @map("must_change_password")
+  failedLoginCount   Int       @default(0) @map("failed_login_count")
+  lockedUntil        DateTime? @map("locked_until")
+  lastLoginAt        DateTime? @map("last_login_at")
+  tokenVersion       Int       @default(1) @map("token_version")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  refreshTokens RefreshToken[]
+  auditLogs     AuditLog[]
+  receipts      PaymentReceipt[]
+  payments      Payment[]
+
+  @@map("admins")
+}
+
+// ---------------------------------------------------------------------------
+// 2. members
+// ---------------------------------------------------------------------------
+
+model Member {
+  id                     String       @id @default(uuid()) @db.Uuid @map("id")
+  memberNumber           String       @unique @map("member_number")
+  fullName               String       @map("full_name")
+  phoneNumber            String       @map("phone_number")
+  alternativePhoneNumber String?      @map("alternative_phone_number")
+  address                String?      @map("address")
+  registeredAt           DateTime     @default(now()) @map("registered_at")
+  defaultAmountMinor     BigInt?      @map("default_amount_minor")
+  creditMinor            BigInt       @default(0) @map("credit_minor") // overpayments held as member credit
+  preferredLanguage      String       @default("om") @map("preferred_language")
+  status                 MemberStatus @default(ACTIVE) @map("status")
+  notes                  String?      @map("notes")
+  createdAt              DateTime     @default(now()) @map("created_at")
+  updatedAt              DateTime     @updatedAt @map("updated_at")
+
+  schedules   PaymentSchedule[]
+  payments    Payment[]
+  penalties   Penalty[]
+  smsLogs     SmsLog[]
+  occurrences ScheduleOccurrence[]
+
+  @@index([status])
+  @@index([fullName])
+  @@map("members")
+}
+
+// ---------------------------------------------------------------------------
+// 3. payment_schedules — rules of a recurring or one-time schedule
+// ---------------------------------------------------------------------------
+
+model PaymentSchedule {
+  id               String         @id @default(uuid()) @db.Uuid @map("id")
+  memberId         String         @db.Uuid @map("member_id")
+  member           Member         @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  amountMinor      BigInt         @map("amount_minor")
+  startDate        DateTime       @db.Date @map("start_date")
+  dueDate          DateTime       @db.Date @map("due_date") // current/next due date
+  recurrenceType   RecurrenceType @default(ONE_TIME) @map("recurrence_type")
+  intervalMonths   Int            @default(1) @map("interval_months")
+  customRecurrence Json?          @map("custom_recurrence")
+  gracePeriodDays  Int            @default(0) @map("grace_period_days")
+  status           ScheduleStatus @default(ACTIVE) @map("status")
+  nextDueDate      DateTime?      @db.Date @map("next_due_date")
+  endDate          DateTime?      @db.Date @map("end_date")
+  sequenceCounter  Int            @default(0) @map("sequence_counter")
+  pausedAt         DateTime?      @map("paused_at")
+  completedAt      DateTime?      @map("completed_at")
+  cancelledAt      DateTime?      @map("cancelled_at")
+  cancelReason     String?        @map("cancel_reason")
+  notes            String?        @map("notes")
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+
+  occurrences ScheduleOccurrence[]
+  payments    Payment[]
+  penalties   Penalty[]
+
+  @@index([memberId, status])
+  @@index([status, dueDate])
+  @@index([status, nextDueDate])
+  @@map("payment_schedules")
+}
+
+// ---------------------------------------------------------------------------
+// ScheduleOccurrence — one concrete due instance of a schedule.
+// Historical occurrences are immutable: editing a schedule only affects
+// future occurrences that have not been generated yet.
+// ---------------------------------------------------------------------------
+
+model ScheduleOccurrence {
+  id           String            @id @default(uuid()) @db.Uuid @map("id")
+  scheduleId   String            @db.Uuid @map("schedule_id")
+  schedule     PaymentSchedule   @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  memberId     String            @db.Uuid @map("member_id")
+  member       Member            @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  sequence     Int               @map("sequence")
+  dueDate      DateTime          @db.Date @map("due_date")
+  amountMinor  BigInt            @map("amount_minor")
+  paidMinor    BigInt            @default(0) @map("paid_minor")
+  penaltyPaidMinor BigInt        @default(0) @map("penalty_paid_minor") // part of paid_minor applied to penalties
+  penaltyMinor BigInt            @default(0) @map("penalty_minor")
+  waivedMinor  BigInt            @default(0) @map("waived_minor")
+  status           OccurrenceStatus  @default(OPEN) @map("status")
+  markedOverdueAt  DateTime?         @map("marked_overdue_at")
+  graceUntil       DateTime?         @db.Date @map("grace_until")
+  graceReason      String?           @map("grace_reason")
+  gracePausedDays  Int               @default(0) @map("grace_paused_days")
+  reminderCount    Int               @default(0) @map("reminder_count")
+  closedAt         DateTime?         @map("closed_at")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
+
+  payments   Payment[]
+  penalties  Penalty[]
+
+  @@unique([scheduleId, dueDate])
+  @@unique([scheduleId, sequence])
+  @@index([memberId, dueDate])
+  @@index([status, dueDate])
+  @@map("schedule_occurrences")
+}
+
+// ---------------------------------------------------------------------------
+// 4. payments
+// ---------------------------------------------------------------------------
+
+model Payment {
+  id             String           @id @default(uuid()) @db.Uuid @map("id")
+  memberId       String           @db.Uuid @map("member_id")
+  member         Member           @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  scheduleId     String?          @db.Uuid @map("schedule_id")
+  schedule       PaymentSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+  occurrenceId   String?          @db.Uuid @map("occurrence_id")
+  occurrence     ScheduleOccurrence? @relation(fields: [occurrenceId], references: [id], onDelete: SetNull)
+  amountMinor    BigInt           @map("amount_minor")
+  paymentDate    DateTime         @db.Date @map("payment_date")
+  method         PaymentMethod    @default(CASH) @map("method")
+  receiptNumber  String?          @unique @map("receipt_number")
+  notes          String?          @map("notes")
+  recordedById   String?          @db.Uuid @map("recorded_by_id")
+  recordedBy     Admin?           @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+  idempotencyKey String?          @unique @map("idempotency_key")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
+
+  receipt PaymentReceipt?
+
+  @@index([memberId, paymentDate])
+  @@index([scheduleId])
+  @@map("payments")
+}
+
+// ---------------------------------------------------------------------------
+// 5. penalty_rules — versioned configuration; changing rules never rewrites
+//    historical penalties because every penalty stores a snapshot of the rule.
+// ---------------------------------------------------------------------------
+
+model PenaltyRule {
+  id               String            @id @default(uuid()) @db.Uuid @map("id")
+  name             String            @map("name")
+  method           PenaltyMethod     @default(FIXED_DAILY) @map("method")
+  enabled          Boolean           @default(true) @map("enabled")
+  isDefault        Boolean           @default(true) @map("is_default")
+  gracePeriodDays  Int               @default(0) @map("grace_period_days")
+  maxPenaltyMinor  BigInt?           @map("max_penalty_minor")
+  penaltyStartDate DateTime?         @db.Date @map("penalty_start_date")
+  frequency        PenaltyFrequency  @default(DAILY) @map("frequency")
+  params           Json              @default("{}") @map("params")
+  effectiveFrom    DateTime          @default(now()) @map("effective_from")
+  version          Int               @default(1) @map("version")
+  notes            String?           @map("notes")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+
+  penalties Penalty[]
+
+  @@index([isDefault, enabled])
+  @@map("penalty_rules")
+}
+
+// ---------------------------------------------------------------------------
+// 6. penalties — one row per (schedule, overdue day). The unique constraint is
+//    the hard guarantee that the same overdue day is never charged twice.
+// ---------------------------------------------------------------------------
+
+model Penalty {
+  id               String            @id @default(uuid()) @db.Uuid @map("id")
+  memberId         String            @db.Uuid @map("member_id")
+  member           Member            @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  scheduleId       String            @db.Uuid @map("schedule_id")
+  schedule         PaymentSchedule   @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  occurrenceId     String            @db.Uuid @map("occurrence_id")
+  occurrence       ScheduleOccurrence @relation(fields: [occurrenceId], references: [id], onDelete: Cascade)
+  ruleId           String?           @db.Uuid @map("rule_id")
+  rule             PenaltyRule?      @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  penaltyDate      DateTime          @db.Date @map("penalty_date")
+  daysOverdue      Int               @map("days_overdue")
+  amountMinor      BigInt            @map("amount_minor")
+  waivedMinor      BigInt            @default(0) @map("waived_minor")
+  status           PenaltyStatus     @default(APPLIED) @map("status")
+  method           PenaltyMethod     @map("method")
+  ruleSnapshot     Json              @map("rule_snapshot")
+  adjustmentReason String?           @map("adjustment_reason")
+  adjustedById     String?           @db.Uuid @map("adjusted_by_id")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+
+  @@unique([occurrenceId, penaltyDate])
+  @@index([memberId, penaltyDate])
+  @@index([scheduleId, penaltyDate])
+  @@index([status])
+  @@map("penalties")
+}
+
+// ---------------------------------------------------------------------------
+// 7. sms_templates
+// ---------------------------------------------------------------------------
+
+model SmsTemplate {
+  id          String   @id @default(uuid()) @db.Uuid @map("id")
+  key         String   @map("key")
+  name        String   @map("name")
+  language    String   @default("om") @map("language") // om = Afaan Oromoo, en = English
+  messageType SmsType  @map("message_type")
+  body        String   @map("body")
+  enabled     Boolean  @default(true) @map("enabled")
+  description String?  @map("description")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([key, language])
+  @@index([enabled])
+  @@map("sms_templates")
+}
+
+// ---------------------------------------------------------------------------
+// 8. sms_logs
+// ---------------------------------------------------------------------------
+
+model SmsLog {
+  id                String    @id @default(uuid()) @db.Uuid @map("id")
+  memberId          String?   @db.Uuid @map("member_id")
+  member            Member?   @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  recipient         String    @map("recipient")
+  message           String    @map("message")
+  messageType       SmsType   @map("message_type")
+  status            SmsStatus @default(PENDING) @map("status")
+  provider          String?   @map("provider")
+  providerMessageId String?   @map("provider_message_id")
+  retryCount        Int       @default(0) @map("retry_count")
+  maxRetries        Int       @default(3) @map("max_retries")
+  errorMessage      String?   @map("error_message")
+  idempotencyKey    String?   @unique @map("idempotency_key")
+  encoded           String    @default("GSM7") @map("encoding")
+  parts             Int       @default(1) @map("parts")
+  scheduledAt       DateTime? @map("scheduled_at")
+  sentAt            DateTime? @map("sent_at")
+  deliveredAt       DateTime? @map("delivered_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  @@index([memberId, createdAt])
+  @@index([status, scheduledAt])
+  @@index([messageType, createdAt])
+  @@map("sms_logs")
+}
+
+// ---------------------------------------------------------------------------
+// 9. notification_jobs — persistent queue (PostgreSQL, SKIP LOCKED workers)
+// ---------------------------------------------------------------------------
+
+model NotificationJob {
+  id             String    @id @default(uuid()) @db.Uuid @map("id")
+  type           JobType   @map("type")
+  payload        Json      @default("{}") @map("payload")
+  runAt          DateTime  @map("run_at")
+  status         JobStatus @default(PENDING) @map("status")
+  attempts       Int       @default(0) @map("attempts")
+  maxAttempts    Int       @default(5) @map("max_attempts")
+  lockedAt       DateTime? @map("locked_at")
+  lockedBy       String?   @map("locked_by")
+  lastError      String?   @map("last_error")
+  idempotencyKey String?   @unique @map("idempotency_key")
+  relatedType    String?   @map("related_type")
+  relatedId      String?   @map("related_id")
+  completedAt    DateTime? @map("completed_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, runAt])
+  @@index([type, status])
+  @@index([relatedType, relatedId])
+  @@map("notification_jobs")
+}
+
+// ---------------------------------------------------------------------------
+// 10. settings
+// ---------------------------------------------------------------------------
+
+model Setting {
+  key         String   @id @map("key")
+  value       Json     @map("value")
+  description String?  @map("description")
+  updatedById String?  @db.Uuid @map("updated_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("settings")
+}
+
+// ---------------------------------------------------------------------------
+// 11. audit_logs
+// ---------------------------------------------------------------------------
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid @map("id")
+  adminId    String?  @db.Uuid @map("admin_id")
+  admin      Admin?   @relation(fields: [adminId], references: [id], onDelete: SetNull)
+  action     String   @map("action")
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  before     Json?    @map("before")
+  after      Json?    @map("after")
+  metadata   Json?    @map("metadata")
+  ip         String?  @map("ip")
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([entityType, entityId])
+  @@index([adminId, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ---------------------------------------------------------------------------
+// 12. payment_receipts
+// ---------------------------------------------------------------------------
+
+model PaymentReceipt {
+  id            String   @id @default(uuid()) @db.Uuid @map("id")
+  receiptNumber String   @unique @map("receipt_number")
+  paymentId     String   @unique @db.Uuid @map("payment_id")
+  payment       Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  memberId      String   @db.Uuid @map("member_id")
+  amountMinor   BigInt   @map("amount_minor")
+  issuedAt      DateTime @default(now()) @map("issued_at")
+  issuedById    String?  @db.Uuid @map("issued_by_id")
+  issuedBy      Admin?   @relation(fields: [issuedById], references: [id], onDelete: SetNull)
+  payload       Json     @map("payload")
+
+  @@map("payment_receipts")
+}
+
+// ---------------------------------------------------------------------------
+// 13. refresh_tokens
+// ---------------------------------------------------------------------------
+
+model RefreshToken {
+  id         String    @id @default(uuid()) @db.Uuid @map("id")
+  adminId    String    @db.Uuid @map("admin_id")
+  admin      Admin     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique @map("token_hash")
+  expiresAt  DateTime  @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  deviceInfo String?   @map("device_info")
+  ip         String?   @map("ip")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([adminId, expiresAt])
+  @@map("refresh_tokens")
+}
