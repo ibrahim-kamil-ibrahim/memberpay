@@ -134,21 +134,22 @@ export class GeezSmsAdapter implements SmsAdapter {
           // Keep raw text if not valid JSON
         }
 
-        // GeezSMS success response format:
-        // { "message_status": "success", "log": "...", "phone": "...", "message": "...", "api_log_id": ... }
-        // Or sometimes: { "status": 200, "message": "GeezSMS Backend is running." }
+        // GeezSMS real success response (per official docs):
+        // { "message_status": "success", "log": "async ...", "phone": "...", "message": "...", "api_log_id": ... }
+        //
+        // The server also returns a generic { "status": 200, "message": "GeezSMS Backend is running." }
+        // for unauthenticated/invalid requests — that is NOT a successful send.
         const isSuccess =
           response.ok &&
           (parsed?.message_status === 'success' ||
-            parsed?.status === 200 ||
             parsed?.message_status === 'accepted' ||
-            parsed?.log !== undefined);
+            parsed?.api_log_id !== undefined);
 
         const error = isSuccess
           ? null
-          : parsed?.message ||
-            parsed?.msg ||
-            parsed?.error ||
+          : parsed?.msg ||
+            parsed?.message ||
+            (typeof parsed?.error === 'string' ? parsed.error : null) ||
             `GeezSMS error (HTTP ${response.status}): ${text.slice(0, 200)}`;
 
         results.push({
