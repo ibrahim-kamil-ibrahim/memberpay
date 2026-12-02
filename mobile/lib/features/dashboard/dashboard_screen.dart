@@ -225,14 +225,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           onTap: () => context.push('/payments/history'),
                         ),
                         AppStatCard(
-                          title: s.outstanding,
-                          value: MoneyFormat.formatMinor(finances['outstandingPayments'] ?? 0),
-                          subtitle: '${s.todayPayments}: ${MoneyFormat.formatMinor(finances['todayPayments'] ?? 0)}',
-                          icon: Icons.account_balance_wallet_outlined,
-                          accentColor: AppColors.warning,
-                          onTap: () => context.push('/payments/calendar'),
-                        ),
-                        AppStatCard(
                           title: s.overdue,
                           value: MoneyFormat.formatMinor(finances['overduePayments'] ?? 0),
                           subtitle: '${s.penalties}: ${MoneyFormat.formatMinor(finances['totalPenalties'] ?? 0)}',

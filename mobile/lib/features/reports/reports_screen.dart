@@ -116,8 +116,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                           children: [
                                             _ReportRow('Actual Cash Collected', MoneyFormat.formatMinor(totals?['collectedIncome'] ?? 0), AppColors.success),
                                             const Divider(height: 18),
-                                            _ReportRow('Outstanding Balance', MoneyFormat.formatMinor(totals?['outstandingBalance'] ?? 0), AppColors.warning),
-                                            const Divider(height: 18),
                                             _ReportRow('Overdue Balance', MoneyFormat.formatMinor(totals?['overdueBalance'] ?? 0), AppColors.danger),
                                             const Divider(height: 18),
                                             _ReportRow('Penalties Applied', MoneyFormat.formatMinor(totals?['penaltiesApplied'] ?? 0), AppColors.textPrimary),

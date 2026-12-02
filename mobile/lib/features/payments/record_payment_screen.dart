@@ -144,19 +144,6 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
                                             .toList(),
                                         onChanged: (v) => setState(() => _memberId = v),
                                       ),
-                                      if (selected != null) ...[
-                                        const SizedBox(height: AppSpacing.compact),
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                          children: [
-                                            Text('Outstanding Balance', style: AppTypography.supporting),
-                                            Text(
-                                              MoneyFormat.formatMinor(outstandingMinor),
-                                              style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.warning),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
                                     ],
                                   ),
                                 ),

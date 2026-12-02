@@ -108,10 +108,12 @@ class _MemberDetailScreenState extends State<MemberDetailScreen> {
       context: context,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) => Padding(
-          padding: EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, MediaQuery.viewInsetsOf(ctx).bottom + AppSpacing.lg),
-          child: SingleChildScrollView(
-            child: Column(
+        builder: (ctx, setSheet) => SafeArea(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, MediaQuery.viewInsetsOf(ctx).bottom + AppSpacing.lg),
+            child: SingleChildScrollView(
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -133,11 +135,10 @@ class _MemberDetailScreenState extends State<MemberDetailScreen> {
                   DropdownButtonFormField<int>(
                     initialValue: intervalMonths,
                     decoration: InputDecoration(labelText: s.intervalMonths),
-                    items: [
-                      DropdownMenuItem(value: 1, child: Text(s.every1Month)),
-                      DropdownMenuItem(value: 4, child: Text(s.every4Months)),
-                      DropdownMenuItem(value: 6, child: Text(s.every6Months)),
-                    ],
+                    items: List.generate(
+                      12,
+                      (i) => DropdownMenuItem(value: i + 1, child: Text(s.everyNMonths(i + 1))),
+                    ),
                     onChanged: (v) => setSheet(() => intervalMonths = v ?? 1),
                   ),
                 ],
@@ -177,9 +178,10 @@ class _MemberDetailScreenState extends State<MemberDetailScreen> {
                         );
                       }
                     }
-                  },
-                ),
-              ],
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -357,7 +359,6 @@ class _MemberDetailScreenState extends State<MemberDetailScreen> {
                                   Row(
                                     children: [
                                       Expanded(child: _MiniMetric('Total Paid', MoneyFormat.formatMinor(balance?['principalPaid'] ?? 0), AppColors.success)),
-                                      Expanded(child: _MiniMetric('Outstanding', MoneyFormat.formatMinor(balance?['totalOutstanding'] ?? 0), AppColors.warning)),
                                       Expanded(child: _MiniMetric('Penalties', MoneyFormat.formatMinor(balance?['penaltyOutstanding'] ?? 0), AppColors.danger)),
                                     ],
                                   ),

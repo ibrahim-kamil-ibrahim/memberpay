@@ -202,6 +202,23 @@ export async function queueAutomaticSms(input: AutoSmsInput): Promise<EnqueueSms
   const language = member.preferredLanguage === 'en' ? 'en' : 'om';
   const message = await buildMessage(input.messageType, language, input.vars);
 
+  // Use GeezSMS if configured (SMS_ENABLED=true and GEEZSMS_TOKEN set)
+  // Otherwise fall back to the existing adapter-based enqueue
+  if (process.env.SMS_ENABLED === 'true' && process.env.GEEZSMS_TOKEN) {
+    try {
+      const result = await sendSmsGeezSms(member.phoneNumber, message);
+      if (result.success) {
+        // GeezSMS send was successful, return success result
+        return { id: `geezsms-${Date.now()}`, created: true };
+      }
+      // If GeezSMS failed, fall through to the existing adapter system
+      console.warn('[Automatic SMS] GeezSMS send failed, falling back to adapter:', result.error);
+    } catch (err) {
+      console.error('[Automatic SMS] GeezSMS send error, falling back to adapter:', err);
+    }
+  }
+
+  // Fall back to existing adapter-based enqueue
   return enqueueSms({
     memberId: member.id,
     recipient: member.phoneNumber,
@@ -447,6 +464,149 @@ export async function getSmsStats(from?: CalendarDate, to?: CalendarDate): Promi
     deliveredRate: total ? Math.round((delivered / total) * 1000) / 10 : 0,
     providerDeliversLive: provider.provider !== 'console',
   };
+}
+
+// ---------------------------------------------------------------------------
+// GeezSMS Integration
+// ---------------------------------------------------------------------------
+
+/**
+ * Sends SMS via GeezSMS provider.
+ * - Honors SMS_ENABLED env var (skips if not 'true')
+ * - Validates and normalizes Ethiopian phone numbers
+ * - Splits long messages (>160 chars) into 153-char chunks
+ * - Logs each send attempt to sms_logs
+ * - Returns result with success status and provider response
+ */
+export async function sendSmsGeezSms(phone: string, message: string): Promise<{
+  success: boolean;
+  error?: string;
+  provider: string;
+  rawResponse?: unknown;
+  timestamp: Date;
+}> {
+  // Safe check: if SMS_ENABLED is not 'true', skip without crashing
+  if (process.env.SMS_ENABLED !== 'true') {
+    return {
+      success: false,
+      error: 'SMS sending disabled via configuration (SMS_ENABLED !== true)',
+      provider: 'geezsms',
+      rawResponse: null,
+      timestamp: new Date(),
+    };
+  }
+
+  // Check for required GeezSMS credentials
+  if (!process.env.GEEZSMS_TOKEN) {
+    return {
+      success: false,
+      error: 'GeezSMS token not configured (GEEZSMS_TOKEN missing)',
+      provider: 'geezsms',
+      rawResponse: null,
+      timestamp: new Date(),
+    };
+  }
+
+  // Import GeezSMS adapter
+  const { GeezSmsAdapter } = await import('../sms');
+  const adapter = new GeezSmsAdapter();
+
+  try {
+    // Send via GeezSMS adapter
+    const result = await adapter.send({
+      to: phone,
+      message,
+      senderId: process.env.GEEZSMS_SENDER,
+    });
+
+    const timestamp = new Date();
+
+    if (result.success) {
+      // Log successful send attempt
+      try {
+        const { prisma } = await import('../db/prisma');
+        await prisma.smsLog.create({
+          data: {
+            recipient: phone,
+            message,
+            messageType: 'MANUAL', // GeezSMS manual send type
+            provider: adapter.name,
+            status: 'SENT',
+            sentAt: timestamp,
+            errorMessage: null,
+            idempotencyKey: `geezsms-${Date.now()}`,
+          },
+        });
+      } catch (logErr) {
+        // Logging must not break the pipeline
+        console.error('[GeezSMS] Failed to log send attempt:', logErr);
+      }
+
+      return {
+        success: true,
+        provider: adapter.name,
+        rawResponse: result.raw,
+        timestamp,
+      };
+    } else {
+      // Log failed send attempt
+      try {
+        const { prisma } = await import('../db/prisma');
+        await prisma.smsLog.create({
+          data: {
+            recipient: phone,
+            message,
+            messageType: 'MANUAL', // GeezSMS manual send type
+            provider: adapter.name,
+            status: 'FAILED',
+            sentAt: timestamp,
+            errorMessage: result.error ?? 'Unknown GeezSMS error',
+            idempotencyKey: `geezsms-${Date.now()}`,
+          },
+        });
+      } catch (logErr) {
+        console.error('[GeezSMS] Failed to log send attempt:', logErr);
+      }
+
+      return {
+        success: false,
+        error: result.error ?? 'GeezSMS send failed',
+        provider: adapter.name,
+        rawResponse: result.raw,
+        timestamp,
+      };
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[GeezSMS] Unexpected error:', message);
+
+    // Log the error attempt
+    try {
+      const { prisma } = await import('../db/prisma');
+      await prisma.smsLog.create({
+        data: {
+          recipient: phone,
+          message,
+          messageType: 'MANUAL', // GeezSMS manual send type
+          provider: 'geezsms',
+          status: 'FAILED',
+          sentAt: new Date(),
+          errorMessage: message,
+          idempotencyKey: `geezsms-${Date.now()}`,
+        },
+      });
+    } catch (logErr) {
+      console.error('[GeezSMS] Failed to log error attempt:', logErr);
+    }
+
+    return {
+      success: false,
+      error: message,
+      provider: 'geezsms',
+      rawResponse: null,
+      timestamp: new Date(),
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------

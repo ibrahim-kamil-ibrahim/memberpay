@@ -55,7 +55,6 @@ class AppStrings {
   String get totalMembers => isOm ? 'Miseensota Waliigalaa' : 'Total Members';
   String get activeMembers => isOm ? 'Hojii Irra' : 'Active';
   String get collected => isOm ? 'Kan Kaffalame' : 'Total Collected';
-  String get outstanding => isOm ? 'Kan Hafe' : 'Outstanding';
   String get overdue => isOm ? 'Yeroo Darbe' : 'Overdue';
   String get penalties => isOm ? 'Adabbii' : 'Penalties';
   String get todayPayments => isOm ? 'Har’a' : 'Today';
@@ -99,9 +98,10 @@ class AppStrings {
   String get preferredLanguage => isOm ? 'Afaan SMS' : 'SMS Language';
   String get addPayment => isOm ? 'Kaffaltii Dabali' : 'Add Payment';
   String get intervalMonths => isOm ? 'Yeroo (Ji’ootaan)' : 'Interval (Months)';
-  String get every1Month => isOm ? 'Ji’a hunda (1)' : 'Every 1 month';
-  String get every4Months => isOm ? 'Ji’a 4 hunda' : 'Every 4 months';
-  String get every6Months => isOm ? 'Ji’a 6 hunda' : 'Every 6 months';
+  String everyNMonths(int months) {
+    if (months == 1) return isOm ? 'Ji’a hunda (1)' : 'Every 1 month';
+    return isOm ? 'Ji’a $months hunda' : 'Every $months months';
+  }
   String hasPaidQuestion(String name, String amount) =>
       isOm ? '$name $amount kaffaleeraa?' : 'Has $name paid $amount?';
   String get done => isOm ? 'Kaffaleera' : 'Done';
@@ -116,4 +116,7 @@ class AppStrings {
   String get deleteMemberConfirm => isOm
       ? 'Miseensa kanaa fi ragaalee isaa (kaffaltii, sagantaa, adabbii, SMS) hunda dhaabbataan haquu barbaaddaa?'
       : 'Permanently delete this member and all their payments, schedules, penalties, and SMS logs?';
+  String get editSchedule => isOm ? 'Sagantaa Gulaali' : 'Edit Schedule';
+  String get nextDueDate => isOm ? 'Guyyaa Kaffaltii Itti Aanu (YYYY-MM-DD)' : 'Next Due Date (YYYY-MM-DD)';
+  String get gracePeriodDays => isOm ? 'Yeroo Eegumsaa (guyyoota)' : 'Grace Period (days)';
 }

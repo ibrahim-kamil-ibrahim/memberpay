@@ -55,21 +55,6 @@ class PaymentsHubScreen extends StatelessWidget {
                             ],
                           ),
                         ),
-                        Container(width: 1, height: 36, color: Colors.white.withValues(alpha: 0.2)),
-                        const SizedBox(width: AppSpacing.md),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(s.outstanding, style: TextStyle(color: Colors.white.withValues(alpha: 0.72), fontSize: 12)),
-                              const SizedBox(height: 4),
-                              Text(
-                                MoneyFormat.formatMinor(finances['outstandingPayments'] ?? 0),
-                                style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700),
-                              ),
-                            ],
-                          ),
-                        ),
                       ],
                     ),
                   ),

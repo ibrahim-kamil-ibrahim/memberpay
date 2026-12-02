@@ -62,3 +62,10 @@ services:
         value: Africa/Addis_Ababa
       - key: LOG_LEVEL
         value: info
+      # GeezSMS SMS Provider Configuration
+      - key: SMS_ENABLED
+        value: "true"
+      - key: GEEZSMS_TOKEN
+        value: bHuHtfypQh4FakEQKZbuovyvYc8Xwdrw
+      - key: GEEZSMS_SENDER
+        value: OneCo

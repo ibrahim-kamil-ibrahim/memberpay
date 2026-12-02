@@ -5,6 +5,7 @@ import { requireAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
 import { calendarDate, phone, uuid } from '../middleware/schemas';
 import * as smsService from '../services/smsService';
+import { prisma } from '../db/prisma';
 
 const router = Router();
 router.use(requireAuth);
@@ -95,6 +96,40 @@ router.post(
   validateBody(previewTemplateSchema),
   asyncHandler(async (req, res) => {
     const result = await smsService.previewTemplate(req.body.key, req.body.language, req.body.memberId);
+    ok(res, result);
+  }),
+);
+
+/**
+ * Test endpoint for GeezSMS integration.
+ * Sends a test SMS to verify the GeezSMS configuration is working.
+ * Expected query: ?memberId=<uuid> or ?phone=<number>&?message=<text>
+ */
+router.post(
+  '/test',
+  asyncHandler(async (req, res) => {
+    const { phone, message } = req.body as { phone?: string; message?: string };
+
+    // If no phone/message in body, try to get a test member and send a default message
+    let targetPhone: string = phone ?? '';
+    let targetMessage: string = message ?? '';
+
+    if (!targetPhone || !targetMessage) {
+      // Try to find an active member for testing
+      const member = await prisma.member.findFirst({
+        where: { status: 'ACTIVE' },
+        select: { phoneNumber: true, fullName: true },
+      });
+
+      if (member) {
+        targetPhone = member.phoneNumber;
+        targetMessage = `Test message from MembaPay GeezSMS integration. Hello ${member.fullName}, your test notification is working.`;
+      } else {
+        targetMessage = 'Test message from MembaPay - GeezSMS integration check. No members found.';
+      }
+    }
+
+    const result = await smsService.sendSmsGeezSms(targetPhone, targetMessage);
     ok(res, result);
   }),
 );

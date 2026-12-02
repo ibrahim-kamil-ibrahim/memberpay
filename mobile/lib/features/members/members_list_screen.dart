@@ -192,7 +192,6 @@ class _MembersListScreenState extends State<MembersListScreen> {
                         itemCount: loaded.items.length,
                         itemBuilder: (context, idx) {
                           final m = loaded.items[idx];
-                          final bal = m['balance'] as Map<String, dynamic>?;
                           return Card(
                             margin: const EdgeInsets.only(bottom: AppSpacing.compact),
                             child: ListTile(
@@ -213,11 +212,9 @@ class _MembersListScreenState extends State<MembersListScreen> {
                                       StatusBadge.fromStatus((m['status'] ?? 'ACTIVE').toString()),
                                       const SizedBox(height: 4),
                                       Text(
-                                        bal != null && (bal['totalOutstanding'] ?? '0').toString() != '0'
-                                            ? MoneyFormat.formatMinor(bal['totalOutstanding'])
-                                            : (m['defaultAmountMinor'] != null
-                                                ? MoneyFormat.formatMinor(m['defaultAmountMinor'])
-                                                : s.notSet),
+                                        m['defaultAmountMinor'] != null
+                                            ? MoneyFormat.formatMinor(m['defaultAmountMinor'])
+                                            : s.notSet,
                                         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
                                       ),
                                     ],

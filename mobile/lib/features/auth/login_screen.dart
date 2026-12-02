@@ -53,13 +53,15 @@ class _LoginScreenState extends State<LoginScreen> {
                         child: Row(
                           children: [
                             Container(
-                              width: 44,
-                              height: 44,
+                              width: 46,
+                              height: 46,
                               decoration: BoxDecoration(
-                                color: AppColors.primaryNavy,
+                                color: Colors.white,
                                 borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: AppColors.border),
                               ),
-                              child: const Icon(Icons.account_balance_wallet_rounded, color: Colors.white, size: 22),
+                              clipBehavior: Clip.antiAlias,
+                              child: Image.asset('assets/images/app_logo.png', fit: BoxFit.cover),
                             ),
                             const SizedBox(width: AppSpacing.compact),
                             Flexible(

@@ -42,4 +42,5 @@ export function adapterDelivers(config: SmsProviderSettings): boolean {
   return config.provider !== 'console';
 }
 
+export { GeezSmsAdapter } from './geezSmsAdapter';
 export * from './types';

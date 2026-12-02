@@ -42,6 +42,15 @@ class PaymentsRepository {
     }
   }
 
+  Future<Map<String, dynamic>> updateSchedule(String id, Map<String, dynamic> payload) async {
+    try {
+      final res = await api.dio.put('/schedules/$id', data: payload);
+      return Map<String, dynamic>.from(res.data['data'] as Map);
+    } catch (e) {
+      throw api.parseError(e);
+    }
+  }
+
   Future<void> scheduleAction(String id, String action, {String? reason}) async {
     try {
       await api.dio.post('/schedules/$id/$action', data: reason != null ? {'reason': reason} : {});

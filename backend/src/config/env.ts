@@ -9,6 +9,10 @@ const EnvSchema = z.object({
   QUEUE_BACKEND: z.enum(['postgres', 'bullmq']).default('postgres'),
   WORKER_ENABLED: z.enum(['true', 'false']).default('true'),
 
+  SMS_ENABLED: z.string().default('true'),
+  GEEZSMS_TOKEN: z.string().optional(),
+  GEEZSMS_SENDER: z.string().optional(),
+
   JWT_ACCESS_SECRET: z.string().min(16),
   JWT_REFRESH_SECRET: z.string().min(16),
   JWT_ACCESS_TTL: z.string().default('30m'),

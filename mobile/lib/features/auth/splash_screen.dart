@@ -78,14 +78,15 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
-                      width: 88,
-                      height: 88,
+                      width: 96,
+                      height: 96,
                       decoration: BoxDecoration(
-                        color: AppColors.primaryBlue,
+                        color: Colors.white,
                         borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: Colors.white.withValues(alpha: 0.16), width: 1.5),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.25), width: 1.5),
                       ),
-                      child: const Icon(Icons.account_balance_wallet_rounded, size: 44, color: Colors.white),
+                      clipBehavior: Clip.antiAlias,
+                      child: Image.asset('assets/images/app_logo.png', fit: BoxFit.cover),
                     ),
                     const SizedBox(height: AppSpacing.lg),
                     Text(
