@@ -41,7 +41,7 @@ class _MembaPayAppState extends State<MembaPayApp> {
         BlocProvider(create: (_) => sl<MembersCubit>()),
       ],
       child: MaterialApp.router(
-        title: 'MembaPay',
+        title: 'RISA Membership',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light(),
         routerConfig: _router,

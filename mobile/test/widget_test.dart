@@ -44,7 +44,7 @@ void main() {
       ),
     );
 
-    expect(find.text('MembaPay'), findsOneWidget);
+    expect(find.text('RISA Membership'), findsOneWidget);
     expect(find.text('Sign In'), findsOneWidget);
 
     await tester.tap(find.text('Sign In'));

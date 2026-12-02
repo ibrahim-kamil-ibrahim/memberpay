@@ -28,7 +28,7 @@ class AppStrings {
 
   bool get isOm => lang == 'om';
 
-  String get appTitle => 'MembaPay';
+  String get appTitle => 'RISA Membership';
   String get tagline => isOm ? 'Bulchiinsa Miseensotaa fi Kaffaltii Ammayyaa' : 'Smart Member & Payment Management';
   String get home => isOm ? 'Mana' : 'Home';
   String get members => isOm ? 'Miseensota' : 'Members';

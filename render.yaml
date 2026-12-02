@@ -24,7 +24,7 @@ services:
     rootDir: backend # monorepo: build the backend/ subdirectory
     # Migrations run on every deploy (prisma migrate deploy is idempotent),
     # then TypeScript is compiled to dist/ which `npm start` runs.
-    buildCommand: npm ci --include=dev && npx prisma generate && npx prisma migrate deploy && npm run build
+    buildCommand: npm ci --include=dev && npx prisma generate && npx prisma migrate deploy && npx prisma db seed && npm run build
     startCommand: npm start
     healthCheckPath: /api/v1/healthz
     envVars:
