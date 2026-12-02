@@ -73,7 +73,14 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
   }
 
   Future<void> _changePassword() async {
-    if (_newPassCtrl.text != _confirmPassCtrl.text) {
+    final newPass = _newPassCtrl.text;
+    if (newPass.length < 4 || newPass.length > 10) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('New password must be 4 to 10 characters'), backgroundColor: AppColors.danger),
+      );
+      return;
+    }
+    if (newPass != _confirmPassCtrl.text) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('New passwords do not match'), backgroundColor: AppColors.danger));
       return;
     }
@@ -176,7 +183,7 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                               controller: _newPassCtrl,
                               obscureText: _obscure,
                               decoration: const InputDecoration(
-                                labelText: 'New Password (10+ chars, upper/lower/digit/symbol)',
+                                labelText: 'New Password (4–10 characters)',
                                 prefixIcon: Icon(Icons.lock_reset_outlined),
                               ),
                             ),

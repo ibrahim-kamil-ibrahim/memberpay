@@ -48,12 +48,8 @@ export const phone = z.string().min(6).max(20);
 
 export const passwordPolicy = z
   .string()
-  .min(10, 'Password must be at least 10 characters')
-  .max(200)
-  .regex(/[a-z]/, 'Must contain a lowercase letter')
-  .regex(/[A-Z]/, 'Must contain an uppercase letter')
-  .regex(/\d/, 'Must contain a digit')
-  .regex(/[^A-Za-z0-9]/, 'Must contain a symbol');
+  .min(4, 'Password must be at least 4 characters')
+  .max(10, 'Password must be at most 10 characters');
 
 export function toIsoDate(value: Date): string {
   return value.toISOString().slice(0, 10);
