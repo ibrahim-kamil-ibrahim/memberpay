@@ -415,6 +415,10 @@ export async function updateSchedule(
     const data: Prisma.PaymentScheduleUpdateInput = {};
     if (input.amountMinor !== undefined) data.amountMinor = input.amountMinor;
     if (input.startDate !== undefined) data.startDate = new Date(`${input.startDate}T00:00:00.000Z`);
+    if (input.dueDate !== undefined) {
+      if (!isCalendarDate(input.dueDate)) throw errors.validation('Due date must be YYYY-MM-DD');
+      data.dueDate = new Date(`${input.dueDate}T00:00:00.000Z`);
+    }
     if (input.gracePeriodDays !== undefined) data.gracePeriodDays = input.gracePeriodDays;
     if (input.endDate !== undefined) data.endDate = input.endDate ? new Date(`${input.endDate}T00:00:00.000Z`) : null;
     if (input.notes !== undefined) data.notes = input.notes?.trim() || null;

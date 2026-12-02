@@ -188,6 +188,79 @@ class _MemberDetailScreenState extends State<MemberDetailScreen> {
     if (created == true) _load();
   }
 
+  Future<void> _editScheduleSheet(Map<String, dynamic> sc, AppStrings s) async {
+    final minor = BigInt.tryParse((sc['amountMinor'] ?? '0').toString()) ?? BigInt.zero;
+    final amountCtrl = TextEditingController(
+      text: '${minor ~/ BigInt.from(100)}.${(minor % BigInt.from(100)).toString().padLeft(2, '0')}',
+    );
+    final initialDue = (sc['dueDate'] ?? sc['nextDueDate'] ?? '').toString();
+    final dueCtrl = TextEditingController(text: initialDue);
+    final graceCtrl = TextEditingController(text: (sc['gracePeriodDays'] ?? 0).toString());
+    final notesCtrl = TextEditingController(text: (sc['notes'] ?? '').toString());
+
+    final updated = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, MediaQuery.viewInsetsOf(ctx).bottom + AppSpacing.lg),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('${s.editSchedule} • ${sc['recurrenceType']}', style: AppTypography.sectionHeading),
+              const SizedBox(height: AppSpacing.md),
+              TextField(
+                controller: amountCtrl,
+                decoration: const InputDecoration(labelText: 'Amount (ETB)', suffixText: 'ETB'),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              ),
+              const SizedBox(height: AppSpacing.compact),
+              TextField(controller: dueCtrl, decoration: InputDecoration(labelText: s.nextDueDate)),
+              const SizedBox(height: AppSpacing.compact),
+              TextField(controller: graceCtrl, decoration: InputDecoration(labelText: s.gracePeriodDays), keyboardType: TextInputType.number),
+              const SizedBox(height: AppSpacing.compact),
+              TextField(controller: notesCtrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Notes')),
+              const SizedBox(height: AppSpacing.lg),
+              AppPrimaryButton(
+                label: s.save,
+                onPressed: () async {
+                  final newMinor = MoneyFormat.toMinorString(amountCtrl.text);
+                  if (newMinor == null) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('Enter a valid amount')));
+                    return;
+                  }
+                  final dueText = dueCtrl.text.trim();
+                  try {
+                    await sl<PaymentsRepository>().updateSchedule(sc['id'].toString(), {
+                      'amountMinor': newMinor,
+                      if (dueText.isNotEmpty && dueText != initialDue) 'dueDate': dueText,
+                      'gracePeriodDays': int.tryParse(graceCtrl.text) ?? 0,
+                      'notes': notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+                    });
+                    if (ctx.mounted) Navigator.pop(ctx, true);
+                  } catch (e) {
+                    if (ctx.mounted) {
+                      ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text(e.toString()), backgroundColor: AppColors.danger));
+                    }
+                  }
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (updated == true) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Schedule updated'), backgroundColor: AppColors.success),
+        );
+      }
+      _load();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context.watch<LocaleCubit>().state);
@@ -347,12 +420,25 @@ class _MemberDetailScreenState extends State<MemberDetailScreen> {
                           else
                             ...schedules.map((sc) {
                               final m = Map<String, dynamic>.from(sc as Map);
+                              final st = (m['status'] ?? '').toString();
                               return Card(
                                 margin: const EdgeInsets.only(bottom: AppSpacing.sm),
                                 child: ListTile(
                                   title: Text('${m['recurrenceType']} • ${MoneyFormat.formatMinor(m['amountMinor'] ?? 0)}', style: AppTypography.cardHeading),
-                                  subtitle: Text('Next due: ${m['nextDueDate'] ?? m['dueDate'] ?? '-'}', style: AppTypography.supporting),
-                                  trailing: StatusBadge.fromStatus((m['status'] ?? '').toString()),
+                                  subtitle: Text('Due: ${m['dueDate'] ?? m['nextDueDate'] ?? '-'} • Grace: ${m['gracePeriodDays'] ?? 0}d', style: AppTypography.supporting),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      StatusBadge.fromStatus(st),
+                                      if (st != 'CANCELLED')
+                                        IconButton(
+                                          tooltip: s.editSchedule,
+                                          icon: const Icon(Icons.edit_outlined, size: 20, color: AppColors.primaryBlue),
+                                          onPressed: () => _editScheduleSheet(m, s),
+                                        ),
+                                    ],
+                                  ),
+                                  onTap: st != 'CANCELLED' ? () => _editScheduleSheet(m, s) : null,
                                 ),
                               );
                             }),
