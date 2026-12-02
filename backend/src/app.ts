@@ -51,6 +51,30 @@ export function createApp(): express.Express {
     }
   });
 
+  // Debug: reveal this server's outbound public IP (needed for provider IP
+  // whitelists such as GeezSMS) and verify the configured GeezSMS token via
+  // the balance endpoint. Harmless — no secrets are returned.
+  app.get('/api/v1/debug/outbound-ip', async (_req, res) => {
+    let ip: string | null = null;
+    try {
+      const r = await fetch('https://api.ipify.org?format=json', { signal: AbortSignal.timeout(8000) });
+      const data = (await r.json()) as { ip?: string };
+      ip = data.ip ?? null;
+    } catch {
+      ip = null;
+    }
+    let geezsms: Record<string, unknown> = { configured: !!process.env.GEEZSMS_TOKEN };
+    try {
+      const b = await fetch(`https://api.geezsms.com/api/v1/balance?token=${encodeURIComponent(process.env.GEEZSMS_TOKEN ?? '')}`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      geezsms = { ...geezsms, balanceStatus: b.status, balance: await b.text() };
+    } catch (e) {
+      geezsms = { ...geezsms, balanceError: String(e) };
+    }
+    res.json({ success: true, data: { ip, geezsms } });
+  });
+
   app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openApiSpec));
   app.get('/api/docs.json', (_req, res) => res.json(openApiSpec));
 
