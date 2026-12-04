@@ -10,8 +10,10 @@ const EnvSchema = z.object({
   WORKER_ENABLED: z.enum(['true', 'false']).default('true'),
 
   SMS_ENABLED: z.string().default('true'),
+  SMS_PROVIDER: z.string().optional(),
   GEEZSMS_TOKEN: z.string().optional(),
   GEEZSMS_SENDER: z.string().optional(),
+  GEEZSMS_SHORTCODE_ID: z.string().optional(),
 
   JWT_ACCESS_SECRET: z.string().min(16),
   JWT_REFRESH_SECRET: z.string().min(16),

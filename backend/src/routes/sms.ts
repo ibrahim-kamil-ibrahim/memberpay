@@ -134,5 +134,20 @@ router.post(
   }),
 );
 
+/**
+ * Dev endpoint: immediately run the overdue SMS scan.
+ * Useful for testing in development without waiting for the cron job.
+ * Requires authentication.
+ */
+router.post(
+  '/test/trigger-overdue-scan',
+  asyncHandler(async (req, res) => {
+    const { prisma } = await import('../db/prisma');
+    const { runOverdueSmsScan } = await import('../jobs/handlers');
+    const result = await runOverdueSmsScan(todayIn());
+    ok(res, { queued: result.queued });
+  }),
+);
+
 export default router;
 

@@ -128,7 +128,7 @@ async function main() {
       language: 'om',
       name: 'Kaffaltii Yeroo Darbe (Oromoo)',
       messageType: 'OVERDUE',
-      body: 'Akkam jirtu {member_name}? Kaffaltiin bu’uuraa {amount} yeroo isaa keessatti hin kaffalamne. Adabbiin waliigalaa {penalty_amount} dabalameera. Waliigala kaffaltii hafee {outstanding_amount} dha. Maaloo kaffalaa.',
+      body: 'Akkam jirtu {member_name}? Kaffaltiin bu’uuraa {amount} yeroo isaa keessatti hin kaffalamne. Adabbiin waliigalaa {penalty_amount} dabalameera. Waliigala kaffaltii hafee {outstanding_amount}. Maaloo kaffalaa.',
     },
     {
       key: 'overdue',

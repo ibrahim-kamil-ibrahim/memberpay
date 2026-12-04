@@ -65,7 +65,14 @@ services:
       # GeezSMS SMS Provider Configuration
       - key: SMS_ENABLED
         value: "true"
+      - key: SMS_PROVIDER
+        value: geezsms
+      # GEEZSMS_TOKEN is a secret: its value lives only in the Render
+      # dashboard (Environment tab), never in this repository.
       - key: GEEZSMS_TOKEN
-        value: bHuHtfypQh4FakEQKZbuowyvYc8Xwdrw
+        sync: false
       - key: GEEZSMS_SENDER
         value: OneCo
+      # Optional numeric shortcode — set in the dashboard only if approved.
+      # - key: GEEZSMS_SHORTCODE_ID
+      #   sync: false

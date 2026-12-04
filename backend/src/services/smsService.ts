@@ -115,7 +115,14 @@ export function countParts(message: string): number {
 /** Executes one SEND_SMS job. */
 export async function processSmsLog(smsLogId: string): Promise<SmsStatus> {
   const log = await prisma.smsLog.findUnique({ where: { id: smsLogId } });
-  if (!log) throw errors.notFound('SMS log not found');
+  if (!log) {
+    // SMS log not found — mark the job dead (no retry, not success).
+    await prisma.smsLog.update({
+      where: { id: smsLogId },
+      data: { status: 'FAILED', errorMessage: 'SMS log not found' },
+    });
+    return 'FAILED' as const;
+  }
   if (log.status === 'SENT' || log.status === 'DELIVERED' || log.status === 'CANCELLED') return log.status;
 
   const provider = await getSmsProviderSettings();
@@ -145,7 +152,7 @@ export async function processSmsLog(smsLogId: string): Promise<SmsStatus> {
   }
 
   const retryCount = log.retryCount + 1;
-  const canRetry = retryCount <= log.maxRetries;
+  const canRetry = retryCount < log.maxRetries;
   await prisma.smsLog.update({
     where: { id: log.id },
     data: {
@@ -194,39 +201,59 @@ export interface AutoSmsInput {
 
 export async function queueAutomaticSms(input: AutoSmsInput): Promise<EnqueueSmsResult | null> {
   const reminders = await getReminders();
-  if (!reminders.enabled) return null;
+  if (!reminders.enabled) {
+    logger.warn({ memberId: input.memberId }, 'Auto SMS disabled: reminders.enabled is false');
+    return null;
+  }
 
   const member = await prisma.member.findUnique({ where: { id: input.memberId } });
-  if (!member || member.status !== 'ACTIVE') return null;
+  if (!member) {
+    logger.warn({ memberId: input.memberId }, 'Auto SMS: member not found');
+    return null;
+  }
+  if (member.status !== 'ACTIVE') {
+    logger.warn({ memberId: input.memberId, status: member.status }, 'Auto SMS: member not ACTIVE');
+    return null;
+  }
 
   const language = member.preferredLanguage === 'en' ? 'en' : 'om';
   const message = await buildMessage(input.messageType, language, input.vars);
 
-  // Use GeezSMS if configured (SMS_ENABLED=true and GEEZSMS_TOKEN set)
-  // Otherwise fall back to the existing adapter-based enqueue
-  if (process.env.SMS_ENABLED === 'true' && process.env.GEEZSMS_TOKEN) {
+  // Use GeezSMS if configured (SMS_PROVIDER=geezsms, or SMS_ENABLED=true + token)
+  const useGeezSms =
+    process.env.SMS_PROVIDER === 'geezsms' ||
+    (process.env.SMS_ENABLED === 'true' && !!process.env.GEEZSMS_TOKEN);
+  logger.debug({ useGeezSms, smsProvider: process.env.SMS_PROVIDER, tokenSet: !!process.env.GEEZSMS_TOKEN }, 'Auto SMS provider check');
+
+  if (useGeezSms) {
     try {
       const result = await sendSmsGeezSms(member.phoneNumber, message);
       if (result.success) {
-        // GeezSMS send was successful, return success result
+        logger.info({ memberId: member.id, phone: member.phoneNumber }, 'Auto SMS via GeezSMS success');
         return { id: `geezsms-${Date.now()}`, created: true };
       }
-      // If GeezSMS failed, fall through to the existing adapter system
-      console.warn('[Automatic SMS] GeezSMS send failed, falling back to adapter:', result.error);
+      // If GeezSMS failed, log loudly and fall through to enqueueSms (may use Console adapter)
+      logger.warn({ memberId: member.id, error: result.error, phone: member.phoneNumber }, 'Auto SMS GeezSMS send failed, falling back to adapter');
     } catch (err) {
-      console.error('[Automatic SMS] GeezSMS send error, falling back to adapter:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error({ memberId: member.id, error: msg, phone: member.phoneNumber }, 'Auto SMS GeezSMS send exception, falling back to adapter');
     }
+  } else {
+    logger.warn({ memberId: member.id, smsProvider: process.env.SMS_PROVIDER, reason: 'provider check failed (SMS_PROVIDER not geezsms and/or token missing)' }, 'Auto SMS not using GeezSMS');
   }
 
-  // Fall back to existing adapter-based enqueue
-  return enqueueSms({
+  // Fall back to existing adapter-based enqueue — LOG WHY we are falling back
+  const fallbackReason = useGeezSms ? 'GeezSMS failed' : 'provider check failed';
+  logger.warn({ memberId: member.id, reason: fallbackReason, phone: member.phoneNumber }, 'Auto SMS falling back to adapter-based enqueue');
+  const enqueueResult = await enqueueSms({
     memberId: member.id,
     recipient: member.phoneNumber,
     message,
     messageType: input.messageType,
     idempotencyKey: input.idempotencyKey,
   });
-}
+  logger.info({ memberId: member.id, enqueueResult, provider: enqueueResult?.provider, reason: fallbackReason }, 'Auto SMS enqueued via fallback provider');
+  return enqueueResult;
 
 export async function getPreferredLanguage(): Promise<string> {
   const general = (await prisma.setting.findUnique({ where: { key: 'general' } }))?.value as
@@ -485,8 +512,11 @@ export async function sendSmsGeezSms(phone: string, message: string): Promise<{
   rawResponse?: unknown;
   timestamp: Date;
 }> {
-  // Safe check: if SMS_ENABLED is not 'true', skip without crashing
-  if (process.env.SMS_ENABLED !== 'true') {
+  // Safe check: skip without crashing unless explicitly enabled.
+  // SMS_PROVIDER=geezsms is an explicit opt-in even if SMS_ENABLED is unset.
+  const explicitlySelected = process.env.SMS_PROVIDER === 'geezsms';
+  if (process.env.SMS_ENABLED !== 'true' && !explicitlySelected) {
+    logger.warn({ phone }, 'SMS sending disabled via configuration (SMS_ENABLED !== true && SMS_PROVIDER !== geezsms)');
     return {
       success: false,
       error: 'SMS sending disabled via configuration (SMS_ENABLED !== true)',
@@ -498,6 +528,7 @@ export async function sendSmsGeezSms(phone: string, message: string): Promise<{
 
   // Check for required GeezSMS credentials
   if (!process.env.GEEZSMS_TOKEN) {
+    logger.error({ phone }, 'GeezSMS token not configured (GEEZSMS_TOKEN missing)');
     return {
       success: false,
       error: 'GeezSMS token not configured (GEEZSMS_TOKEN missing)',
@@ -506,6 +537,8 @@ export async function sendSmsGeezSms(phone: string, message: string): Promise<{
       timestamp: new Date(),
     };
   }
+
+  logger.debug({ phone }, 'Sending SMS via GeezSMS adapter');
 
   // Import GeezSMS adapter
   const { GeezSmsAdapter } = await import('../sms');
@@ -539,7 +572,7 @@ export async function sendSmsGeezSms(phone: string, message: string): Promise<{
         });
       } catch (logErr) {
         // Logging must not break the pipeline
-        console.error('[GeezSMS] Failed to log send attempt:', logErr);
+        logger.error({ err: logErr, phone }, 'GeezSMS: Failed to log send attempt');
       }
 
       return {
@@ -550,6 +583,9 @@ export async function sendSmsGeezSms(phone: string, message: string): Promise<{
       };
     } else {
       // Log failed send attempt
+      const errMsg = result.error ?? 'Unknown GeezSMS error';
+      logger.warn({ phone, error: errMsg, rawResponse: result.raw }, 'GeezSMS send returned non-success');
+
       try {
         const { prisma } = await import('../db/prisma');
         await prisma.smsLog.create({
@@ -560,25 +596,26 @@ export async function sendSmsGeezSms(phone: string, message: string): Promise<{
             provider: adapter.name,
             status: 'FAILED',
             sentAt: timestamp,
-            errorMessage: result.error ?? 'Unknown GeezSMS error',
+            errorMessage: errMsg,
             idempotencyKey: `geezsms-${Date.now()}`,
           },
         });
       } catch (logErr) {
-        console.error('[GeezSMS] Failed to log send attempt:', logErr);
+        // Logging must not break the pipeline
+        logger.error({ err: logErr, phone }, 'GeezSMS: Failed to log send attempt');
       }
 
       return {
         success: false,
-        error: result.error ?? 'GeezSMS send failed',
+        error: errMsg,
         provider: adapter.name,
         rawResponse: result.raw,
         timestamp,
       };
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('[GeezSMS] Unexpected error:', message);
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.error({ phone, error: msg }, 'GeezSMS unexpected exception');
 
     // Log the error attempt
     try {
@@ -591,17 +628,18 @@ export async function sendSmsGeezSms(phone: string, message: string): Promise<{
           provider: 'geezsms',
           status: 'FAILED',
           sentAt: new Date(),
-          errorMessage: message,
+          errorMessage: msg,
           idempotencyKey: `geezsms-${Date.now()}`,
         },
       });
     } catch (logErr) {
-      console.error('[GeezSMS] Failed to log error attempt:', logErr);
+      // Logging must not break the pipeline
+      logger.error({ err: logErr, phone }, 'GeezSMS: Failed to log error attempt');
     }
 
     return {
       success: false,
-      error: message,
+      error: msg,
       provider: 'geezsms',
       rawResponse: null,
       timestamp: new Date(),

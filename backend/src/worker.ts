@@ -7,6 +7,12 @@ import { reclaimStaleJobs, startQueueScheduler, stopQueueScheduler } from './que
 
 async function main(): Promise<void> {
   logger.info('Starting standalone MembaPay background worker');
+  // Resolved provider configuration for observability (snapshot of env vars at startup)
+  const smsEnabled = process.env.SMS_ENABLED;
+  const tokenPresent = !!process.env.GEEZSMS_TOKEN;
+  const sender = process.env.GEEZSMS_SENDER ?? '(not set)';
+  const shortcodeId = process.env.GEEZSMS_SHORTCODE_ID ?? 'not set';
+  logger.info({ smsEnabled, tokenPresent, sender, shortcodeId }, 'SMS provider configuration at startup');
   await reclaimStaleJobs();
   await ensureScanJobs();
   await startQueueScheduler();

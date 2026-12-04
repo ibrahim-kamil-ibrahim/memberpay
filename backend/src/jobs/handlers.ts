@@ -189,7 +189,14 @@ registerHandler('OVERDUE_PENALTY_SCAN', async () => {
 // ---------------------------------------------------------------------------
 export async function runOverdueSmsScan(today = todayIn()): Promise<{ queued: number }> {
   const reminders = await getReminders();
-  if (!reminders.enabled || !reminders.overdueReminderEnabled) return { queued: 0 };
+  if (!reminders.enabled) {
+    logger.warn('Overdue SMS scan skipped: reminders.enabled is false');
+    return { queued: 0 };
+  }
+  if (!reminders.overdueReminderEnabled) {
+    logger.warn('Overdue SMS scan skipped: overdueReminderEnabled is false');
+    return { queued: 0 };
+  }
 
   const rows = await loadOccurrences({
     status: { in: [...OPEN] },
@@ -200,30 +207,64 @@ export async function runOverdueSmsScan(today = todayIn()): Promise<{ queued: nu
     schedule: { status: 'ACTIVE' },
     member: { status: 'ACTIVE' },
   });
-  if (!rows.length) return { queued: 0 };
+  if (!rows.length) {
+    logger.debug('Overdue SMS scan: no matching occurrences');
+    return { queued: 0 };
+  }
+  logger.debug({ rowCount: rows.length }, 'Overdue SMS scan: found matching occurrences');
 
   const intervalDays = Math.max(1, reminders.overdueReminderIntervalDays ?? 1);
   const maxReminders = reminders.overdueMaxReminders ?? null;
 
   let queued = 0;
   for (const occ of rows) {
-    if (!isSchedulable(occ)) continue;
+    if (!isSchedulable(occ)) {
+      logger.debug({ occId: occ.id }, 'Overdue SMS scan: occurrence not schedulable');
+      continue;
+    }
     const rawOcc = await prisma.scheduleOccurrence.findUnique({ where: { id: occ.id } });
-    if (!rawOcc || rawOcc.status === 'PAID' || rawOcc.status === 'CANCELLED') continue;
-    if (rawOcc.graceUntil && toCalendarDate(rawOcc.graceUntil) >= today) continue;
-    if (maxReminders !== null && rawOcc.reminderCount >= maxReminders) continue;
+    if (!rawOcc || rawOcc.status === 'PAID' || rawOcc.status === 'CANCELLED') {
+      logger.debug({ occId: occ.id, status: rawOcc?.status }, 'Overdue SMS scan: occurrence not active');
+      continue;
+    }
+    if (rawOcc.graceUntil && toCalendarDate(rawOcc.graceUntil) >= today) {
+      logger.debug({ occId: occ.id }, 'Overdue SMS scan: grace period active');
+      continue;
+    }
+    if (maxReminders !== null && rawOcc.reminderCount >= maxReminders) {
+      logger.debug({ occId: occ.id, reminderCount: rawOcc.reminderCount, maxReminders }, 'Overdue SMS scan: max reminders reached');
+      continue;
+    }
 
-    const daysOverdue = Math.max(1, diffDays(toCalendarDate(rawOcc.dueDate), today));
-    if (daysOverdue % intervalDays !== 0 && !rawOcc.markedOverdueAt) continue;
+    // Mutually exclusive: if the occurrence is due today or later, let
+    // DUE_TODAY_SCAN handle it. Only process occurrences that are truly
+    // overdue (due date strictly before today).
+    const dueDate = toCalendarDate(rawOcc.dueDate);
+    if (dueDate >= today) {
+      logger.debug({ occId: occ.id, dueDate }, 'Overdue SMS scan: due date not yet overdue; DUE_TODAY_SCAN will handle');
+      continue;
+    }
+
+    const daysOverdue = Math.max(1, diffDays(dueDate, today));
+    if (daysOverdue % intervalDays !== 0 && !rawOcc.markedOverdueAt) {
+      logger.debug({ occId: occ.id, daysOverdue, intervalDays, markedOverdueAt: rawOcc.markedOverdueAt }, 'Overdue SMS scan: not due per interval');
+      continue;
+    }
 
     // Make sure penalties are up to date so the message shows real figures.
     await applyPenaltiesForOccurrence(occ.id);
     const fresh = await prisma.scheduleOccurrence.findUnique({ where: { id: occ.id } });
-    if (!fresh || fresh.status === 'PAID' || fresh.status === 'CANCELLED') continue;
+    if (!fresh || fresh.status === 'PAID' || fresh.status === 'CANCELLED') {
+      logger.debug({ occId: occ.id, status: fresh?.status }, 'Overdue SMS scan: occurrence paid/cancelled after penalty update');
+      continue;
+    }
     const penalty = fresh.penaltyMinor - fresh.waivedMinor - fresh.penaltyPaidMinor;
     const principal = fresh.amountMinor - (fresh.paidMinor - fresh.penaltyPaidMinor);
     const totalOut = (principal > 0n ? principal : 0n) + (penalty > 0n ? penalty : 0n);
-    if (totalOut <= 0n) continue;
+    if (totalOut <= 0n) {
+      logger.debug({ occId: occ.id, totalOut }, 'Overdue SMS scan: total outstanding is 0');
+      continue;
+    }
 
     const res = await queueAutomaticSms({
       memberId: occ.memberId,
@@ -243,6 +284,9 @@ export async function runOverdueSmsScan(today = todayIn()): Promise<{ queued: nu
         where: { id: occ.id },
         data: { reminderCount: { increment: 1 } },
       });
+      logger.info({ occId: occ.id, queued }, 'Overdue SMS sent successfully');
+    } else {
+      logger.warn({ occId: occ.id, error: res?.error }, 'Overdue SMS failed to queue');
     }
   }
   logger.info({ queued }, 'overdue scan finished');

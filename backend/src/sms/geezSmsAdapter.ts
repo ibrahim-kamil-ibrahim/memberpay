@@ -1,73 +1,77 @@
 import { SmsAdapter, SmsSendRequest, SmsSendResult } from './types';
 
-// GeezSMS API configuration
-// POST endpoint: https://api.geezsms.com/api/v1/sms/send (form data)
-// GET endpoint: https://api.geezsms.com/api/v1/sms/send?token=...&phone=...&msg=...&shortcode_id=...
+/**
+ * GeezSMS adapter — official API contract.
+ *
+ *   GET https://api.geezsms.com/api/v1/sms/send
+ *       ?token=<GEEZSMS_TOKEN>
+ *       &phone=2519xxxxxxxx          (international, no "+")
+ *       &msg=<message text>          (URL-encoded)
+ *       &sender=<GEEZSMS_SENDER>     (approved sender name)
+ *       &shortcode_id=<...>          (optional, numeric shortcode only)
+ *
+ * Success : JSON with "error": false
+ * Failure : JSON with "error": true and "msg" explaining why
+ *           (e.g. "Unauthorized IP address", "Invalid sender", "Insufficient balance")
+ *
+ * The API token is read from the environment only — it is never hardcoded,
+ * logged, printed, or echoed back to callers.
+ */
 const GEEZSMS_ENDPOINT = 'https://api.geezsms.com/api/v1/sms/send';
+const REQUEST_TIMEOUT_MS = 20_000;
+const MAX_CHUNK_SIZE = 153; // GSM-7 concatenation: long messages are split into sequential chunks
+
+/** Numbers that must never be messaged (dummy / placeholder). */
+const DUMMY_NUMBERS = new Set([
+  '0900000000',
+  '09700000000',
+  '251700000000',
+  '251900000000', // normalized form of 0900000000
+  '251000000000',
+  '00000000000',
+]);
 
 /**
- * Normalizes an Ethiopian phone number to 251 format for GeezSMS.
- * - Strips all non-digit characters and leading '+'.
- * - If number starts with '0' and has 9-10 digits, replaces leading '0' with '251'.
- * - Rejects empty, short (< 9 digits), or dummy placeholder numbers.
+ * Phone normalization (exact contract rules):
+ * - Strip everything except digits and a leading "+".
+ * - Remove the leading "+".
+ * - If it starts with "0" and has 9-10 digits, replace the leading "0" with "251".
+ * - Final format must match /^251\d{9}$/.
+ * - Dummy/placeholder numbers are rejected.
  */
-function normalizeEthiopianPhone(phone: string): string {
-  // Strip all non-digit characters and leading '+'
-  let normalized = phone.replace(/^\+/g, '').replace(/\D/g, '');
+function normalizePhone(raw: string): string {
+  let phone = String(raw ?? '').replace(/[^0-9+]/g, '');
+  if (phone.startsWith('+')) phone = phone.slice(1);
 
-  // Reject empty or very short numbers
-  if (normalized.length < 9) {
-    throw new Error(`Invalid phone number: ${phone}. Must be at least 9 digits after stripping.`);
+  if (DUMMY_NUMBERS.has(phone)) {
+    throw new Error(`Invalid phone number: ${raw} (dummy/placeholder number)`);
   }
 
-  // Reject dummy placeholder numbers (all zeros, etc.)
-  if (/^0+$/.test(normalized) || /^2510*$/.test(normalized) || /^1+$/.test(normalized)) {
-    throw new Error(`Invalid phone number: ${phone}. Detected dummy/placeholder number.`);
+  if (phone.startsWith('0') && phone.length >= 9 && phone.length <= 10) {
+    phone = '251' + phone.slice(1);
   }
 
-  // If number starts with '0' and has 9-10 digits, replace leading '0' with '251'
-  if (normalized.startsWith('0') && (normalized.length === 9 || normalized.length === 10)) {
-    normalized = '251' + normalized.slice(1);
+  if (DUMMY_NUMBERS.has(phone)) {
+    throw new Error(`Invalid phone number: ${raw} (dummy/placeholder number)`);
   }
 
-  // Ensure it starts with '251' (Ethiopian format)
-  // If it starts with '9' or '7' (mobile prefixes), prepend '251'
-  if (!normalized.startsWith('251')) {
-    // If it's a 9-10 digit number starting with 9 or 7, prepend 251
-    if (/^[97]\d{8}$/.test(normalized) || /^[97]\d{9}$/.test(normalized)) {
-      normalized = '251' + normalized;
-    }
-    // If it already has country code format, keep as is
-    else if (normalized.startsWith('251')) {
-      // already correct
-    }
-    else {
-      throw new Error(`Could not normalize phone number: ${phone}. Expected Ethiopian format (e.g., 251912345678).`);
-    }
+  if (!/^251\d{9}$/.test(phone)) {
+    throw new Error(`Invalid Ethiopian phone number: ${raw} (expected format 251XXXXXXXXX)`);
   }
-
-  return normalized;
+  return phone;
 }
 
-/**
- * Splits a long message into chunks of max 153 characters for GeezSMS.
- * GeezSMS supports concatenated SMS - each chunk is 153 GSM-7 characters.
- */
-function splitMessageIntoChunks(message: string): string[] {
-  const MAX_CHUNK_SIZE = 153;
-  const chunks: string[] = [];
+/** Message is sent as-one-request to GeezSMS; the API handles long-message
+   concatenation (chunks of 153-char GSM-7) on its side. No client-side
+   chunking – a single GET with the full message text. */
+function splitMessageIntoChunks(_message: string): string[] {
+  return [_message];
+}
 
-  if (message.length <= MAX_CHUNK_SIZE) {
-    chunks.push(message);
-    return chunks;
-  }
-
-  // Split into 153-character chunks
-  for (let i = 0; i < message.length; i += MAX_CHUNK_SIZE) {
-    chunks.push(message.slice(i, i + MAX_CHUNK_SIZE));
-  }
-
-  return chunks;
+interface ChunkOutcome {
+  success: boolean;
+  error: string | null;
+  response: unknown;
 }
 
 export class GeezSmsAdapter implements SmsAdapter {
@@ -77,132 +81,95 @@ export class GeezSmsAdapter implements SmsAdapter {
   async send(request: SmsSendRequest): Promise<SmsSendResult> {
     const { to, message, senderId } = request;
 
-    // Validate required parameters
-    if (!to) {
-      return { success: false, error: 'Recipient phone number is required' };
-    }
-    if (!message) {
-      return { success: false, error: 'SMS message is required' };
+    if (!to) return { success: false, error: 'Recipient phone number is required' };
+    if (!message) return { success: false, error: 'SMS message is required' };
+
+    // Contract: the token is required and comes only from the environment.
+    // Reject a numeric-only token — it must be the token string, not a numeric ID.
+    const token = process.env.GEEZSMS_TOKEN;
+    if (!token) return { success: false, error: 'GeezSMS is not configured (GEEZSMS_TOKEN missing)' };
+    if (/^\d+$/.test(token)) {
+      return { success: false, error: 'Invalid GEEZSMS_TOKEN: token must be a string ID, not a numeric value' };
     }
 
-    let normalizedPhone: string;
+    let phone: string;
     try {
-      normalizedPhone = normalizeEthiopianPhone(to);
+      phone = normalizePhone(to);
     } catch (err) {
-      return { success: false, error: String(err) };
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
 
-    // Handle long messages by splitting into chunks
-    const chunks = splitMessageIntoChunks(message);
-    const results: Array<{ success: boolean; response: any }> = [];
+    const sender = senderId || process.env.GEEZSMS_SENDER || 'OneCo';
+    const shortcodeId = process.env.GEEZSMS_SHORTCODE_ID || '1525';
 
-    // Send each chunk sequentially using POST with form data
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkMessage = chunks[i];
+    // Send ONE request with the full message – GeezSMS handles
+    // concatenated SMS (chunks of 153-char GSM-7) on its side.
+    const params = new URLSearchParams();
+    params.set('token', token);
+    params.set('phone', phone);
+    params.set('msg', message);
+    if (sender) params.set('sender', sender);
+    if (shortcodeId) params.set('shortcode_id', shortcodeId);
 
-      // Use POST with FormData as per GeezSMS official docs
-      const formData = new FormData();
-      formData.set('token', process.env.GEEZSMS_TOKEN ?? '');
-      formData.set('phone', normalizedPhone);
-      formData.set('msg', chunkMessage);
-      // shortcode_id is optional - GeezSMS uses default shortcode if not specified
-      if (process.env.GEEZSMS_SENDER) {
-        formData.set('shortcode_id', process.env.GEEZSMS_SENDER);
-      }
+    try {
+      const response = await fetch(`${GEEZSMS_ENDPOINT}?${params.toString()}`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
 
-      let timeoutId: NodeJS.Timeout | undefined;
-
+      const text = await response.text();
+      let parsed: Record<string, unknown> | undefined;
       try {
-        const controller = new AbortController();
-        timeoutId = setTimeout(() => controller.abort(), 15_000);
-
-        const response = await fetch(GEEZSMS_ENDPOINT, {
-          method: 'POST',
-          signal: controller.signal,
-          body: formData,
-          // Don't set Content-Type header - FormData sets it with boundary automatically
-        });
-
-        clearTimeout(timeoutId!);
-        timeoutId = undefined;
-
-        const text = await response.text();
-        let parsed: any = text;
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          // Keep raw text if not valid JSON
-        }
-
-        // GeezSMS real success response (per official docs):
-        // { "message_status": "success", "log": "async ...", "phone": "...", "message": "...", "api_log_id": ... }
-        //
-        // The server also returns a generic { "status": 200, "message": "GeezSMS Backend is running." }
-        // for unauthenticated/invalid requests — that is NOT a successful send.
-        const isSuccess =
-          response.ok &&
-          (parsed?.message_status === 'success' ||
-            parsed?.message_status === 'accepted' ||
-            parsed?.api_log_id !== undefined);
-
-        const error = isSuccess
-          ? null
-          : parsed?.msg ||
-            parsed?.message ||
-            (typeof parsed?.error === 'string' ? parsed.error : null) ||
-            `GeezSMS error (HTTP ${response.status}): ${text.slice(0, 200)}`;
-
-        results.push({
-          success: isSuccess,
-          response: parsed,
-        });
-
-        if (error !== null) {
-          console.error(`[GeezSMS] Chunk ${i + 1}/${chunks.length} error:`, error);
-        }
-      } catch (err) {
-        clearTimeout(timeoutId!);
-        const message = err instanceof Error ? err.message : String(err);
-        console.error(`[GeezSMS] Chunk ${i + 1}/${chunks.length} request failed:`, message);
-        results.push({
-          success: false,
-          response: { error: message },
-        });
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = undefined;
       }
-    }
 
-    // Determine overall success: success only when ALL chunks succeed with no errors
-    const allSuccess = results.every((r) => r.success);
-    const anyError = results.some((r) => !r.success);
+      // Contract: success ⇔ HTTP OK and JSON "error": false.
+      // Anything else (including generic non-error bodies) is a failure.
+      const ok = response.ok && parsed?.error === false;
+      const errMsg = ok
+        ? null
+        : typeof parsed?.msg === 'string'
+          ? parsed.msg
+          : typeof parsed?.message === 'string'
+            ? parsed.message
+            : `GeezSMS error (HTTP ${response.status}): ${text.slice(0, 200)}`;
 
-    if (allSuccess) {
-      return {
-        success: true,
-        providerMessageId: `geezsms-${Date.now()}-${chunks.length}-chunks`,
-        raw: {
-          chunksSent: chunks.length,
-          responses: results,
-        },
-      };
-    } else if (anyError) {
-      // Collect the first error message
-      const firstError = results.find((r) => !r.success)?.response?.msg ||
-        results.find((r) => !r.success)?.response?.message ||
-        'GeezSMS chunk send failed';
+      // Log every attempt: phone, status, provider response, timestamp.
+      // Log the request URL with token masked — never the raw token.
+      const maskedUrl = `${GEEZSMS_ENDPOINT}?${params.toString().replace(new RegExp(`token=${token}`, 'i'), 'token=[MASKED]')}`;
+      console.log(
+        `[GeezSMS] attempt 1/1 url=${maskedUrl} phone=${phone} http=${response.status} ` +
+          `ok=${ok} response=${text.slice(0, 200)} at=${new Date().toISOString()}`,
+      );
 
+      const outcomes: ChunkOutcome[] = [{ success: ok, error: errMsg, response: parsed ?? text }];
+
+      if (allOk) {
+        const first = outcomes[0]?.response as { api_log_id?: number } | undefined;
+        return {
+          success: true,
+          providerMessageId: first?.api_log_id ?? null,
+          raw: { chunksSent: 1, responses: outcomes },
+        };
+      }
+
+      const failed = outcomes.find((o) => !o.success);
       return {
         success: false,
-        error: typeof firstError === 'string' ? firstError : JSON.stringify(firstError),
-        raw: {
-          chunksSent: chunks.length,
-          responses: results,
-        },
+        error: failed?.error || 'GeezSMS send failed',
+        raw: { chunksSent: 1, responses: outcomes },
       };
-    } else {
+    } catch (err) {
+      const message_ = err instanceof Error ? err.message : String(err);
+      console.log(
+        `[GeezSMS] attempt 1/1 phone=${phone} request_failed=${message_} at=${new Date().toISOString()}`,
+      );
       return {
         success: false,
-        error: 'Unknown GeezSMS error',
-        raw: { chunksSent: chunks.length, responses: results },
+        error: message_,
+        raw: { chunksSent: 1, responses: { error: message_ } },
       };
     }
   }
