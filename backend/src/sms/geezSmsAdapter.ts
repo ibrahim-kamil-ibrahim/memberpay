@@ -146,11 +146,11 @@ export class GeezSmsAdapter implements SmsAdapter {
 
       const outcomes: ChunkOutcome[] = [{ success: ok, error: errMsg, response: parsed ?? text }];
 
-      if (allOk) {
+      if (ok) {
         const first = outcomes[0]?.response as { api_log_id?: number } | undefined;
         return {
           success: true,
-          providerMessageId: first?.api_log_id ?? null,
+          providerMessageId: first?.api_log_id != null ? String(first.api_log_id) : undefined,
           raw: { chunksSent: 1, responses: outcomes },
         };
       }

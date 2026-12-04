@@ -286,7 +286,7 @@ export async function runOverdueSmsScan(today = todayIn()): Promise<{ queued: nu
       });
       logger.info({ occId: occ.id, queued }, 'Overdue SMS sent successfully');
     } else {
-      logger.warn({ occId: occ.id, error: res?.error }, 'Overdue SMS failed to queue');
+      logger.warn({ occId: occ.id, res }, 'Overdue SMS skipped or failed to queue');
     }
   }
   logger.info({ queued }, 'overdue scan finished');

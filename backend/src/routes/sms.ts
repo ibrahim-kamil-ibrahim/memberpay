@@ -142,8 +142,8 @@ router.post(
 router.post(
   '/test/trigger-overdue-scan',
   asyncHandler(async (req, res) => {
-    const { prisma } = await import('../db/prisma');
     const { runOverdueSmsScan } = await import('../jobs/handlers');
+    const { todayIn } = await import('../lib/dates');
     const result = await runOverdueSmsScan(todayIn());
     ok(res, { queued: result.queued });
   }),

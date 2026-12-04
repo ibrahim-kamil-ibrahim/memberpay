@@ -1,5 +1,6 @@
 import { prisma, withTransaction, Tx } from '../db/prisma';
 import { errors } from '../lib/errors';
+import { logger } from '../lib/logger';
 import { CalendarDate, formatDate, todayIn, toCalendarDate } from '../lib/dates';
 import { formatMinor } from '../lib/money';
 import { enqueueJob } from '../queue';
@@ -219,10 +220,11 @@ export async function queueAutomaticSms(input: AutoSmsInput): Promise<EnqueueSms
   const language = member.preferredLanguage === 'en' ? 'en' : 'om';
   const message = await buildMessage(input.messageType, language, input.vars);
 
-  // Use GeezSMS if configured (SMS_PROVIDER=geezsms, or SMS_ENABLED=true + token)
+  // Use GeezSMS if configured (GEEZSMS_TOKEN present and not disabled)
   const useGeezSms =
-    process.env.SMS_PROVIDER === 'geezsms' ||
-    (process.env.SMS_ENABLED === 'true' && !!process.env.GEEZSMS_TOKEN);
+    process.env.SMS_ENABLED !== 'false' &&
+    !!process.env.GEEZSMS_TOKEN &&
+    (!process.env.SMS_PROVIDER || process.env.SMS_PROVIDER === 'geezsms');
   logger.debug({ useGeezSms, smsProvider: process.env.SMS_PROVIDER, tokenSet: !!process.env.GEEZSMS_TOKEN }, 'Auto SMS provider check');
 
   if (useGeezSms) {
@@ -252,8 +254,9 @@ export async function queueAutomaticSms(input: AutoSmsInput): Promise<EnqueueSms
     messageType: input.messageType,
     idempotencyKey: input.idempotencyKey,
   });
-  logger.info({ memberId: member.id, enqueueResult, provider: enqueueResult?.provider, reason: fallbackReason }, 'Auto SMS enqueued via fallback provider');
+  logger.info({ memberId: member.id, enqueueResult, reason: fallbackReason }, 'Auto SMS enqueued via fallback provider');
   return enqueueResult;
+}
 
 export async function getPreferredLanguage(): Promise<string> {
   const general = (await prisma.setting.findUnique({ where: { key: 'general' } }))?.value as

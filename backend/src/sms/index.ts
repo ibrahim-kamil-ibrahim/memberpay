@@ -1,4 +1,5 @@
 import { DEFAULT_SMS_PROVIDER, getSmsProviderSettings, SmsProviderSettings } from '../services/settingsService';
+import { logger } from '../lib/logger';
 import { ConsoleSmsAdapter } from './consoleAdapter';
 import { HttpApiSmsAdapter } from './httpAdapter';
 import { GeezSmsAdapter } from './geezSmsAdapter';
@@ -21,8 +22,9 @@ export async function getAdapter(override?: Partial<SmsProviderSettings>): Promi
   // SMS_PROVIDER=geezsms explicitly selects it; otherwise SMS_ENABLED=true
   // + a token is enough to get live delivery even if the DB setting lags.
   const geezSmsEnabled =
-    process.env.SMS_PROVIDER === 'geezsms' ||
-    (process.env.SMS_ENABLED === 'true' && !!process.env.GEEZSMS_TOKEN);
+    process.env.SMS_ENABLED !== 'false' &&
+    !!process.env.GEEZSMS_TOKEN &&
+    (!process.env.SMS_PROVIDER || process.env.SMS_PROVIDER === 'geezsms');
 
   switch (config.provider) {
     case 'geezsms':
@@ -51,19 +53,19 @@ export async function getAdapter(override?: Partial<SmsProviderSettings>): Promi
       );
     case 'console':
     default:
-      // Console adapter — no live delivery. GeezSMS must be selected explicitly
-      // via SMS_PROVIDER=geezsms env var; DB setting alone is not sufficient.
-      logger.warn({ provider: config.provider }, 'Console SMS adapter selected — no live delivery. Set SMS_PROVIDER=geezsms env var for live delivery.');
+      if (geezSmsEnabled) return new GeezSmsAdapter();
+      logger.warn({ provider: config.provider }, 'Console SMS adapter selected — no live delivery. Set GEEZSMS_TOKEN env var for live delivery.');
       return new ConsoleSmsAdapter();
   }
 }
 
 export function adapterDelivers(config: SmsProviderSettings): boolean {
-  if (process.env.SMS_PROVIDER === 'geezsms' && !!process.env.GEEZSMS_TOKEN) return true;
+  const geezSmsEnabled =
+    process.env.SMS_ENABLED !== 'false' &&
+    !!process.env.GEEZSMS_TOKEN &&
+    (!process.env.SMS_PROVIDER || process.env.SMS_PROVIDER === 'geezsms');
+  if (geezSmsEnabled) return true;
   if (config.provider === 'geezsms') return true;
-  if (config.provider === 'console') {
-    return process.env.SMS_ENABLED === 'true' && !!process.env.GEEZSMS_TOKEN;
-  }
   return config.provider !== 'console';
 }
 
