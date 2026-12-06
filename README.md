@@ -239,6 +239,7 @@ The system logs extensively at every decision point:
 - Adapter request/response details (URL with token masked, HTTP status, raw body)
 - Retry attempts and failures
 - Job queue status
+- Provider health: loud `possible token balance or provider problem` error after `SMS_FAILURE_THRESHOLD` (default 5) consecutive live-send failures; current streak in `GET /api/v1/sms/stats` → `providerHealth`
 - Startup configuration: resolved provider, SMS_ENABLED, token present (not value), sender, shortcode_id
 
 ## Known Fixes Applied
@@ -246,11 +247,18 @@ The system logs extensively at every decision point:
 1. **GeezSMS adapter contract**: GET with `sender=OneCo` and `shortcode_id=1525`
 2. **Numeric token rejection**: Rejects numeric-only `GEEZSMS_TOKEN`
 3. **Retry cap enforcement**: `retryCount < maxRetries` allows exactly 3 retries
-4. **providerMessageId**: Extracted from response `api_log_id`, null if absent (no timestamp generation)
+4. **providerMessageId**: Extracted from response `api_log_id`, null if absent (no timestamp generation); the console adapter returns null — the correlation id lives in `logs/sms-outbox.log`
 5. **DUE_TODAY/OVERDUE dedup**: One occurrence on one calendar day gets only one automatic SMS
 6. **Loud Console fallback**: Warning logged with reason when falling back
 7. **Cancel script**: `cancel_jobs.js` clears stale SEND_SMS jobs before deploy
 8. **Oromo template fix**: Removed trailing " dha" that caused "Birr Birr" duplication
+9. **Single automatic-SMS path**: `queueAutomaticSms()` always creates the `sms_log` row first (`auto:<TYPE>:<occId>:<date>` key) and delivers through the job queue — the old direct GeezSMS call bypassed retries/idempotency and could send duplicates on a timed-out response
+10. **Correct messageType**: Automatic SMS is stored as `DUE_REMINDER`/`DUE_TODAY`/`OVERDUE`/`PENALTY`, never `MANUAL`; `backend/relabel_auto_sms.js` relabels historical rows by idempotency-key prefix (prints counts, asks for confirmation, never runs automatically)
+11. **SIMULATED status**: Console sends end as `SIMULATED` with `deliveredAt` null and are excluded from the delivered rate (migration `20261206120000_sms_status_simulated`)
+12. **Dead sms_log handling**: A missing `sms_log` logs an error and returns `FAILED` with no `P2025`; the `SEND_SMS` job is marked dead (`DeadJobError`) instead of retrying forever
+13. **Penalty idempotency + race**: `applyPenaltiesForOccurrence()` respects the `(occurrence_id, penalty_date)` unique constraint (P2002 skip) and updates `penaltyMinor` by `increment`, so the 06:15 penalty scan and the overdue SMS scan can run concurrently without erasing each other's days
+14. **Timezone**: All scheduler hours, idempotency-key date/hour parts and "today" use `APP_TIMEZONE` via `hourIn()`/`todayIn()` — see the Timezone section
+15. **Provider failure monitoring**: `SMS_FAILURE_THRESHOLD` (default 5) consecutive live-send failures log a loud "possible token balance or provider problem" error, and `GET /api/v1/sms/stats` exposes `providerHealth: { consecutiveFailures, lastError, lastSuccessAt }` (in-memory, derived from recent `sms_logs` after a restart)
 
 ## License
 
