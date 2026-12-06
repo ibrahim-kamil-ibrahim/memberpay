@@ -7,8 +7,12 @@ import { SmsAdapter, SmsSendRequest, SmsSendResult } from './types';
  *
  * It records every message in the outbox log and reports success, but it does
  * NOT reach a mobile phone. The delivery status stored in sms_logs for this
- * adapter is 'SENT' with provider 'console' so the UI can clearly show that
- * live delivery requires provider credentials.
+ * adapter is 'SIMULATED' with provider 'console' and a null deliveredAt, so
+ * the UI can clearly show that live delivery requires provider credentials.
+ *
+ * providerMessageId is always absent: there is no provider reference to
+ * report, and a fabricated id (e.g. console-<timestamp>) would be mistaken
+ * for a real one. The correlation id lives only in logs/sms-outbox.log.
  */
 export class ConsoleSmsAdapter implements SmsAdapter {
   readonly name = 'console';
@@ -38,6 +42,6 @@ export class ConsoleSmsAdapter implements SmsAdapter {
     }
     // eslint-disable-next-line no-console
     console.log(`[SMS:console] -> ${request.to}: ${request.message}`);
-    return { success: true, providerMessageId: `console-${Date.now()}`, raw: { delivered: false } };
+    return { success: true, providerMessageId: undefined, raw: { delivered: false, reference: request.reference } };
   }
 }

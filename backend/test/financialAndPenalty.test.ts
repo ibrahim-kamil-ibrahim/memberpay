@@ -165,6 +165,8 @@ describe('SMS rendering & console adapter', () => {
     expect(adapter.name).toBe('console');
     expect(adapter.delivers).toBe(false);
     expect(res.success).toBe(true);
-    expect(res.providerMessageId).toContain('console-');
+    // No provider reference exists for a local recording, and a fabricated
+    // console-<timestamp> id would be mistaken for a real one.
+    expect(res.providerMessageId).toBeUndefined();
   });
 });
