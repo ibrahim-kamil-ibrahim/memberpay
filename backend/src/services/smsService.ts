@@ -220,42 +220,23 @@ export async function queueAutomaticSms(input: AutoSmsInput): Promise<EnqueueSms
   const language = member.preferredLanguage === 'en' ? 'en' : 'om';
   const message = await buildMessage(input.messageType, language, input.vars);
 
-  // Use GeezSMS if configured (GEEZSMS_TOKEN present and not disabled)
-  const useGeezSms =
-    process.env.SMS_ENABLED !== 'false' &&
-    !!process.env.GEEZSMS_TOKEN &&
-    (!process.env.SMS_PROVIDER || process.env.SMS_PROVIDER === 'geezsms');
-  logger.debug({ useGeezSms, smsProvider: process.env.SMS_PROVIDER, tokenSet: !!process.env.GEEZSMS_TOKEN }, 'Auto SMS provider check');
-
-  if (useGeezSms) {
-    try {
-      const result = await sendSmsGeezSms(member.phoneNumber, message);
-      if (result.success) {
-        logger.info({ memberId: member.id, phone: member.phoneNumber }, 'Auto SMS via GeezSMS success');
-        return { id: `geezsms-${Date.now()}`, created: true };
-      }
-      // If GeezSMS failed, log loudly and fall through to enqueueSms (may use Console adapter)
-      logger.warn({ memberId: member.id, error: result.error, phone: member.phoneNumber }, 'Auto SMS GeezSMS send failed, falling back to adapter');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.error({ memberId: member.id, error: msg, phone: member.phoneNumber }, 'Auto SMS GeezSMS send exception, falling back to adapter');
-    }
-  } else {
-    logger.warn({ memberId: member.id, smsProvider: process.env.SMS_PROVIDER, reason: 'provider check failed (SMS_PROVIDER not geezsms and/or token missing)' }, 'Auto SMS not using GeezSMS');
-  }
-
-  // Fall back to existing adapter-based enqueue — LOG WHY we are falling back
-  const fallbackReason = useGeezSms ? 'GeezSMS failed' : 'provider check failed';
-  logger.warn({ memberId: member.id, reason: fallbackReason, phone: member.phoneNumber }, 'Auto SMS falling back to adapter-based enqueue');
-  const enqueueResult = await enqueueSms({
+  // Single delivery path: persist the sms_log row FIRST (guarded by the
+  // automatic idempotency key), then let the queue run it through
+  // processSmsLog(). No direct network call happens here — a direct send used
+  // to bypass the job queue, the retry/backoff logic and the idempotency flow,
+  // and a timed-out response could fall back to a second send (duplicate SMS).
+  const result = await enqueueSms({
     memberId: member.id,
     recipient: member.phoneNumber,
     message,
     messageType: input.messageType,
     idempotencyKey: input.idempotencyKey,
   });
-  logger.info({ memberId: member.id, enqueueResult, reason: fallbackReason }, 'Auto SMS enqueued via fallback provider');
-  return enqueueResult;
+  logger.info(
+    { memberId: member.id, smsLogId: result.id, created: result.created, messageType: input.messageType },
+    result.created ? 'Auto SMS enqueued' : 'Auto SMS already enqueued (duplicate)',
+  );
+  return result;
 }
 
 export async function getPreferredLanguage(): Promise<string> {
