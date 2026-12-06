@@ -1,4 +1,4 @@
-import { addDays, localWallTimeToUtc, todayIn } from '../lib/dates';
+import { addDays, hourIn, localWallTimeToUtc, todayIn } from '../lib/dates';
 import { enqueueJob } from '../queue';
 import { logger } from '../lib/logger';
 import { getReminders } from '../services/settingsService';
@@ -39,8 +39,10 @@ export async function ensureScanJobs(referenceDate = todayIn()): Promise<{ creat
     }
   }
 
-  // Hourly retry sweep for the current hour.
-  const hourKey = `${referenceDate}:${new Date().getHours()}`;
+  // Hourly retry sweep for the current hour. The date and the hour must both
+  // come from the app timezone — mixing todayIn() with the server's UTC
+  // getHours() produced keys like "2026-12-06:21" at 00:30 Addis time.
+  const hourKey = `${referenceDate}:${hourIn()}`;
   const retry = await enqueueJob({
     type: 'RETRY_FAILED_SMS',
     runAt: new Date(Date.now() + 30_000),

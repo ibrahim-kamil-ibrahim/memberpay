@@ -41,6 +41,25 @@ export function todayIn(tz: string = APP_TIMEZONE()): CalendarDate {
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
 
+/**
+ * Current hour of day (0-23) in the application timezone.
+ *
+ * Render runs in UTC, so `new Date().getHours()` is the UTC hour and does
+ * not match the local date used in idempotency keys. Every "which hour is
+ * it locally?" question must go through this helper.
+ */
+export function hourIn(tz: string = APP_TIMEZONE()): number {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+  // Some ICU versions render midnight as '24' with hour12:false.
+  return Number.isFinite(hour) ? hour % 24 : 0;
+}
+
 /** Current instant in the application timezone as { date, time }. */
 export function nowIn(tz: string = APP_TIMEZONE()): { date: CalendarDate; time: string; weekday: number } {
   const fmt = new Intl.DateTimeFormat('en-CA', {

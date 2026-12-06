@@ -174,7 +174,19 @@ GEEZSMS_SENDER=OneCo    # Approved sender name
 GEEZSMS_SHORTCODE_ID=1525  # Approved shortcode
 DATABASE_URL=           # PostgreSQL connection string (never commit)
 BASE_URL=http://localhost:4000
+APP_TIMEZONE=Africa/Addis_Ababa   # Calendar decisions never use server-local time
 ```
+
+## Timezone
+
+Every calendar decision is made in **`APP_TIMEZONE`** (default `Africa/Addis_Ababa`, UTC+3, no DST) — never in the server's local time. Render runs in UTC, so raw `new Date()` accessors would shift every schedule by three hours.
+
+- **Scheduler hours are local wall time.** `DAILY_ROLLOVER` (00:05), `GENERATE_OCCURRENCES` (04:30), `DUE_REMINDER_SCAN` (06:00), `OVERDUE_PENALTY_SCAN` (06:15), `DUE_TODAY_SCAN` (07:00) and `OVERDUE_SMS_SCAN` (configurable hour) are converted with `localWallTimeToUtc()` — 07:00 Addis is 04:00 UTC.
+- **"Today" is local.** `todayIn()` in `src/lib/dates.ts` supplies the calendar day used by the `DUE_TODAY` / `OVERDUE` / `DUE_REMINDER` scans, the `auto:<TYPE>:<occId>:<date>` idempotency keys, and penalty day counting.
+- **Idempotency-key hours are local.** `hourIn()` (same module) supplies the hour in `job:RETRY_FAILED_SMS:<date>:<hour>` keys, so the key always matches the local date next to it.
+- Example: at `2026-12-05T21:30:00Z` it is already `2026-12-06 00:30` in Addis — "today" is `2026-12-06`, and an occurrence due on 2026-12-06 counts as due today.
+
+Any new date/hour question should go through `src/lib/dates.ts` rather than raw `new Date()` accessors. (Two display-only spots still use server time: the receipt-number year in `src/lib/ids.ts` and report footer timestamps.)
 
 ## Deployment
 
