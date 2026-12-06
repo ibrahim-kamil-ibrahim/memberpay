@@ -240,6 +240,7 @@ class StatusBadge extends StatelessWidget {
       case 'PENDING':
       case 'QUEUED':
       case 'INACTIVE':
+      case 'SIMULATED': // recorded by the console adapter — never actually delivered
         return StatusBadge(label: status, color: AppColors.warning, icon: Icons.schedule);
       case 'ARCHIVED':
       case 'CANCELLED':

@@ -92,6 +92,7 @@ enum SmsStatus {
   QUEUED
   SENT
   DELIVERED
+  SIMULATED // recorded by a non-delivering adapter (console) — never sent
   FAILED
   CANCELLED
 }

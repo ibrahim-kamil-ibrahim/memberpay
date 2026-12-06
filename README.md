@@ -102,14 +102,29 @@ Three daily scans run via the job queue:
 **Idempotency**: Each SMS job has an `idempotencyKey` preventing duplicates.
 
 ### SMS Log Statuses
-`PENDING` → `QUEUED` → `SENT` → `DELIVERED` / `FAILED` / `CANCELLED`
+```
+PENDING → QUEUED → SENT → DELIVERED
+                  ↘ SIMULATED          (console adapter: recorded, never sent)
+                  ↘ FAILED → (retry ≤ 3) → FAILED
+         ↘ CANCELLED
+```
+
+| Status | Meaning |
+|--------|---------|
+| `PENDING` | Row created, not yet queued |
+| `QUEUED` | Waiting on a `SEND_SMS` job |
+| `SENT` | Accepted by a live provider (GeezSMS HTTP 200 + `error: false`) |
+| `DELIVERED` | Carrier delivery receipt received |
+| `SIMULATED` | Recorded by a non-delivering adapter (`console`) — **never** sent, `deliveredAt` stays null, excluded from the delivered rate |
+| `FAILED` | Provider rejected it and the retry cap is exhausted |
+| `CANCELLED` | Cancelled before sending |
 
 All attempts are logged with:
-- `status`: PENDING/QUEUED/SENT/DELIVERED/FAILED/CANCELLED
+- `status`: PENDING/QUEUED/SENT/DELIVERED/SIMULATED/FAILED/CANCELLED
 - `provider`: geezsms/console/httpApi
 - `errorMessage`: Detailed failure reason
 - `raw`: Raw provider response
-- `providerMessageId`: GeezSMS `api_log_id` from response body (null if absent)
+- `providerMessageId`: GeezSMS `api_log_id` from response body (null if absent, never timestamp-generated)
 
 ## Penalty Rules
 

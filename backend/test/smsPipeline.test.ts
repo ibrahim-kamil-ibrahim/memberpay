@@ -206,3 +206,76 @@ describe('Issue 2 — automatic SMS keeps its real SmsType', () => {
     expect(state.logCreates[0].idempotencyKey).toBe(`auto:OVERDUE:${OCC_ID}:2026-12-05`);
   });
 });
+
+describe('Issue 3 — non-delivering adapters produce SIMULATED, never SENT', () => {
+  const queuedLog = {
+    id: 'log-1',
+    memberId: null,
+    recipient: '251980030903',
+    message: 'Test',
+    messageType: 'MANUAL',
+    status: 'QUEUED',
+    provider: 'console',
+    providerMessageId: null,
+    retryCount: 0,
+    maxRetries: 3,
+    errorMessage: null,
+    idempotencyKey: 'manual:test:1',
+    encoded: 'GSM7',
+    parts: 1,
+    scheduledAt: new Date(),
+    sentAt: null,
+    deliveredAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  async function runProcessSmsLog(delivers: boolean): Promise<{ status: string; updateArgs: Record<string, unknown> }> {
+    const smsMod = await import('../src/services/smsService');
+    const smsIndex = await import('../src/sms');
+    vi.spyOn(prisma.smsLog, 'findUnique').mockResolvedValue(queuedLog as never);
+    const updateSpy = vi.spyOn(prisma.smsLog, 'update').mockResolvedValue(queuedLog as never);
+    vi.spyOn(smsIndex, 'getAdapter').mockResolvedValue({
+      name: delivers ? 'geezsms' : 'console',
+      delivers,
+      send: vi.fn().mockResolvedValue({ success: true, providerMessageId: undefined }),
+    } as never);
+
+    const status = await smsMod.processSmsLog('log-1');
+    return { status, updateArgs: updateSpy.mock.calls[0][0].data as Record<string, unknown> };
+  }
+
+  it('stores SIMULATED with deliveredAt null for the console adapter', async () => {
+    const { status, updateArgs } = await runProcessSmsLog(false);
+    expect(status).toBe('SIMULATED');
+    expect(updateArgs.status).toBe('SIMULATED');
+    expect(updateArgs.deliveredAt).toBeNull();
+    expect(updateArgs.sentAt).toBeInstanceOf(Date);
+  });
+
+  it('stores SENT for a live provider', async () => {
+    const { status, updateArgs } = await runProcessSmsLog(true);
+    expect(status).toBe('SENT');
+    expect(updateArgs.status).toBe('SENT');
+    expect(updateArgs.deliveredAt).toBeNull();
+  });
+
+  it('keeps SIMULATED out of the delivered-rate denominator', async () => {
+    const smsMod = await import('../src/services/smsService');
+    vi.spyOn(prisma.smsLog, 'count').mockResolvedValue(10);
+    vi.spyOn(prisma.smsLog, 'groupBy').mockImplementation((async (args: { by: string[] }) => {
+      if (args.by.includes('status')) {
+        return [
+          { status: 'SENT', _count: 4 },
+          { status: 'SIMULATED', _count: 6 },
+        ] as never;
+      }
+      return [{ messageType: 'MANUAL', _count: 10 }] as never;
+    }) as never);
+
+    const stats = await smsMod.getSmsStats();
+    expect(stats.byStatus.SIMULATED).toBe(6);
+    // 4 sent / (10 total - 6 simulated) = 100%, not 40%.
+    expect(stats.deliveredRate).toBe(100);
+  });
+});

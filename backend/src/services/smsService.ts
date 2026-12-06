@@ -124,7 +124,7 @@ export async function processSmsLog(smsLogId: string): Promise<SmsStatus> {
     });
     return 'FAILED' as const;
   }
-  if (log.status === 'SENT' || log.status === 'DELIVERED' || log.status === 'CANCELLED') return log.status;
+  if (log.status === 'SENT' || log.status === 'DELIVERED' || log.status === 'SIMULATED' || log.status === 'CANCELLED') return log.status;
 
   const provider = await getSmsProviderSettings();
   const adapter = await getAdapter();
@@ -137,19 +137,21 @@ export async function processSmsLog(smsLogId: string): Promise<SmsStatus> {
   });
 
   if (result.success) {
+    // A non-delivering adapter (console) only records the message, so the row
+    // becomes SIMULATED — never SENT/DELIVERED — and deliveredAt stays null.
+    const simulated = !adapter.delivers;
     await prisma.smsLog.update({
       where: { id: log.id },
       data: {
-        status: 'SENT',
+        status: simulated ? 'SIMULATED' : 'SENT',
         sentAt: new Date(),
         provider: adapter.name,
         providerMessageId: result.providerMessageId ?? null,
         errorMessage: null,
-        // The console adapter records the message but does not reach a phone.
-        deliveredAt: adapter.delivers ? null : new Date(),
+        deliveredAt: null,
       },
     });
-    return 'SENT';
+    return simulated ? 'SIMULATED' : 'SENT';
   }
 
   const retryCount = log.retryCount + 1;
@@ -467,12 +469,16 @@ export async function getSmsStats(from?: CalendarDate, to?: CalendarDate): Promi
   const typeMap: Record<string, number> = {};
   for (const t of byType) typeMap[t.messageType] = t._count;
   const delivered = (statusMap.DELIVERED ?? 0) + (statusMap.SENT ?? 0);
+  // SIMULATED rows are recordings, not deliveries: keep them in byStatus but
+  // out of the delivered-rate denominator.
+  const simulated = statusMap.SIMULATED ?? 0;
+  const liveTotal = total - simulated;
   const provider = await getSmsProviderSettings();
   return {
     total,
     byStatus: statusMap,
     byType: typeMap,
-    deliveredRate: total ? Math.round((delivered / total) * 1000) / 10 : 0,
+    deliveredRate: liveTotal > 0 ? Math.round((delivered / liveTotal) * 1000) / 10 : 0,
     providerDeliversLive: provider.provider !== 'console',
   };
 }

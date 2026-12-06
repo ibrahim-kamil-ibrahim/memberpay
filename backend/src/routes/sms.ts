@@ -42,7 +42,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const result = await smsService.listSmsLogs({
       memberId: (req.query.memberId as string) || undefined,
-      status: (req.query.status as 'PENDING' | 'QUEUED' | 'SENT' | 'DELIVERED' | 'FAILED' | 'CANCELLED') || undefined,
+      status: (req.query.status as 'PENDING' | 'QUEUED' | 'SENT' | 'DELIVERED' | 'SIMULATED' | 'FAILED' | 'CANCELLED') || undefined,
       messageType: (req.query.messageType as 'DUE_REMINDER' | 'DUE_TODAY' | 'OVERDUE' | 'PENALTY' | 'BALANCE_UPDATE' | 'PAYMENT_CONFIRMATION' | 'SCHEDULE_CHANGE' | 'MANUAL') || undefined,
       page: Number(req.query.page) || undefined,
       pageSize: Number(req.query.pageSize) || undefined,
