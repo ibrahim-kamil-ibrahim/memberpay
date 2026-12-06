@@ -145,3 +145,64 @@ describe('Issue 1 — single send path through the job queue', () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe('Issue 2 — automatic SMS keeps its real SmsType', () => {
+  it.each(['DUE_REMINDER', 'DUE_TODAY', 'OVERDUE', 'PENALTY'] as const)(
+    'stores messageType %s on the sms_log row',
+    async (messageType) => {
+      mockOutbox();
+      const { queueAutomaticSms } = await import('../src/services/smsService');
+      await queueAutomaticSms({
+        memberId: MEMBER_ID,
+        messageType,
+        vars: { member_name: 'Ibrahim Kamil', amount: '500.00 Birr', due_date: '04/12/2026' },
+        idempotencyKey: `auto:${messageType}:${OCC_ID}:2026-12-04`,
+      });
+      expect(state.logCreates).toHaveLength(1);
+      expect(state.logCreates[0].messageType).toBe(messageType);
+      expect(state.logCreates[0].idempotencyKey).toContain(`auto:${messageType}:`);
+    },
+  );
+
+  it('runOverdueSmsScan queues an OVERDUE-typed sms_log', async () => {
+    mockOutbox();
+    const penaltyMod = await import('../src/services/penaltyService');
+    vi.spyOn(penaltyMod, 'applyPenaltiesForOccurrence').mockResolvedValue({ created: 0, amounts: 0n });
+
+    const occurrence = {
+      id: OCC_ID,
+      scheduleId: 'sched-1',
+      memberId: MEMBER_ID,
+      sequence: 1,
+      dueDate: new Date('2026-12-01T00:00:00.000Z'),
+      amountMinor: 50000n,
+      paidMinor: 0n,
+      penaltyMinor: 0n,
+      waivedMinor: 0n,
+      penaltyPaidMinor: 0n,
+      status: 'OPEN',
+      markedOverdueAt: null,
+      graceUntil: null,
+      graceReason: null,
+      gracePausedDays: 0,
+      reminderCount: 0,
+      closedAt: null,
+      createdAt: new Date('2026-11-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-11-01T00:00:00.000Z'),
+      schedule: { status: 'ACTIVE', gracePeriodDays: 0 },
+      member: { phoneNumber: '251980030903', status: 'ACTIVE', fullName: 'Ibrahim Kamil' },
+    };
+
+    vi.spyOn(prisma.scheduleOccurrence, 'findMany').mockResolvedValue([occurrence] as never);
+    vi.spyOn(prisma.scheduleOccurrence, 'findUnique').mockResolvedValue(occurrence as never);
+    vi.spyOn(prisma.scheduleOccurrence, 'update').mockResolvedValue(occurrence as never);
+
+    const { runOverdueSmsScan } = await import('../src/jobs/handlers');
+    const res = await runOverdueSmsScan('2026-12-05');
+
+    expect(res.queued).toBe(1);
+    expect(state.logCreates).toHaveLength(1);
+    expect(state.logCreates[0].messageType).toBe('OVERDUE');
+    expect(state.logCreates[0].idempotencyKey).toBe(`auto:OVERDUE:${OCC_ID}:2026-12-05`);
+  });
+});
