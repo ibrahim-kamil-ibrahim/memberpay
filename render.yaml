@@ -73,6 +73,5 @@ services:
         sync: false
       - key: GEEZSMS_SENDER
         value: OneCo
-      # Optional numeric shortcode — set in the dashboard only if approved.
-      # - key: GEEZSMS_SHORTCODE_ID
-      #   sync: false
+      - key: GEEZSMS_SHORTCODE_ID
+        value: "1525"

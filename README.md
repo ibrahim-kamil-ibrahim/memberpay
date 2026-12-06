@@ -1,68 +1,230 @@
-# MembaPay — Member Management, Payment Scheduling, Penalty & SMS Reminder System
+# MembaPay
 
-MembaPay is an administrator-controlled member management and payment collection platform with PostgreSQL persistence, Express + TypeScript REST APIs, a persistent background job scheduler, configurable penalty rules, provider-independent SMS delivery, and a Flutter Material 3 mobile application (English + Afaan Oromoo).
+Administrator-controlled member management, payment scheduling, penalty calculation, SMS reminder, and financial reporting platform. Designed for single-admin operation — members do not log in.
 
-## Architecture
-- `backend/`: Node.js, Express, TypeScript, Prisma ORM, PostgreSQL, optional BullMQ/Redis, PDFKit & ExcelJS exports, Swagger/OpenAPI (`/api/docs`).
-- `mobile/`: Flutter 3.x, BLoC/Cubit, GoRouter, Dio, GetIt, `flutter_secure_storage`, `local_auth`, Material 3 UI.
-- `docker-compose.yml`: PostgreSQL, Redis, API server, and standalone background worker.
+## Overview
 
-## Windows Development Setup
+MembaPay lets a single administrator:
 
-### 1. Backend
+- Manage members (create/edit/search) with Ethiopian phone validation
+- Schedule payments with ONE_TIME, DAILY, WEEKLY, MONTHLY, CUSTOM, and EXPLICIT_DATES recurrence
+- Apply tiered penalty rules (NONE, FIXED_DAILY, PROGRESSIVE_DAILY, CUSTOM_RULE, FIXED_ONE_TIME)
+- Send automatic SMS reminders via GeezSMS (due-today, advance reminder, overdue)
+- Generate financial reports with PDF/Excel export
+
+## Technical Stack
+
+| Layer | Technologies |
+|------|------------|
+| **Mobile (Flutter)** | Flutter 3.x, Dart, `flutter_bloc`, `go_router`, `dio`, `get_it`, `local_auth`, `pdfkit` |
+| **Backend (Node.js)** | Express.js, TypeScript, Prisma ORM, Zod validation, `jsonwebtoken`, `bcryptjs` |
+| **Database** | PostgreSQL with CHECK constraints, UUID keys, triggers |
+| **Infra** | Docker, Docker Compose, Render (hosting) |
+
+## Project Structure
+
+```
+Member/
+├── backend/                    # Node.js/TypeScript server
+│   ├── src/                    # Source code
+│   │   ├── app.ts             # Express app setup
+│   │   ├── sms/               # SMS adapters (GeezSMS, Console, HttpApi)
+│   │   ├── services/          # Business logic (smsService, penaltyService, etc.)
+│   │   ├── routes/            # API routes (/api/v1/*)
+│   │   ├── middleware/        # Auth, validation, error handling
+│   │   ├── lib/               # Utilities (phone normalization, dates, money)
+│   │   ├── config/            # Environment config
+│   │   └── jobs/              # Background job handlers and scheduler
+│   ├── prisma/                # Database schema & migrations
+│   ├── dist/                  # Compiled JavaScript
+│   └── .env.example           # Environment variables template
+├── mobile/                    # Flutter frontend
+├── docker-compose.yml         # Production deployment
+├── render.yaml                # Render Blueprint deployment config
+└── README.md                  # This file
+```
+
+## Core Features
+
+### Single-Admin Enforcement
+Database trigger ensures only one admin account can exist. API-level protection prevents multiple admin creation.
+
+### Phone Number Normalization
+Ethiopian numbers are normalized before storage and sending:
+- Strips `+` prefix
+- Converts leading `0` to `251`
+- Final format must match `/^251\d{9}$/` (e.g., `251980030903`)
+- Dummy/placeholder numbers are rejected
+
+### Financial Precision
+All money values are stored as BIGINT minor units (1/100 ETB). No floating-point arithmetic is used anywhere.
+- Example: `12550` = `125.50 Birr`
+
+## SMS System
+
+### GeezSMS Adapter Contract
+```
+GET https://api.geezsms.com/api/v1/sms/send?token=<TOKEN>&phone=251980030903&msg=<message>&sender=OneCo&shortcode_id=1525
+```
+
+- **Method**: GET (not POST)
+- **Parameters**: Query string, not JSON body
+- **Success criterion**: HTTP 200 AND JSON body has `error: false`
+- **Failure**: "GeezSMS Backend is running." (base host response) treated as failure
+- **Phone**: Normalized to `/^251\d{9}$/` format
+- **Token**: Must be a string, not numeric-only (rejects numeric IDs like `1273`)
+- **Sender**: Must be `OneCo` (not `SOORA`)
+- **Shortcode**: `1525`
+- **Long messages**: Sent in ONE request — GeezSMS handles chunking server-side
+
+### SMS Providers
+| Provider | Purpose |
+|---------|---------|
+| `geezsms` | Primary production provider (real SMS delivery) |
+| `console` | Fallback for development (logs only, no delivery) |
+| `httpApi` | Custom HTTP API adapter |
+
+If `SMS_PROVIDER` env var is set, it overrides the DB `sms_provider` setting. Console fallback always logs a loud warning with the reason.
+
+### Automatic SMS Scans
+Three daily scans run via the job queue:
+
+| Job | When SMS sent | Schedule |
+|-----|--------------|----------|
+| `DUE_REMINDER_SCAN` | N days before due date | Daily at 06:00 |
+| `DUE_TODAY_SCAN` | On due date | Daily at 07:00 |
+| `OVERDUE_SMS_SCAN` | After due date (per interval) | Daily at 09:00 |
+
+**Deduplication**: DUE_TODAY and OVERDUE are mutually exclusive per occurrence per calendar day. If an occurrence is due today, only DUE_TODAY_SCAN sends SMS.
+
+**Retry cap**: Maximum 3 retries per SMS log. "SMS log not found" marks the job dead (no retry, not success).
+
+**Idempotency**: Each SMS job has an `idempotencyKey` preventing duplicates.
+
+### SMS Log Statuses
+`PENDING` → `QUEUED` → `SENT` → `DELIVERED` / `FAILED` / `CANCELLED`
+
+All attempts are logged with:
+- `status`: PENDING/QUEUED/SENT/DELIVERED/FAILED/CANCELLED
+- `provider`: geezsms/console/httpApi
+- `errorMessage`: Detailed failure reason
+- `raw`: Raw provider response
+- `providerMessageId`: GeezSMS `api_log_id` from response body (null if absent)
+
+## Penalty Rules
+
+| Method | Description |
+|--------|-------------|
+| `NONE` | No penalties |
+| `FIXED_DAILY` | Fixed daily penalty |
+| `PROGRESSIVE_DAILY` | Increasing daily penalty |
+| `CUSTOM_RULE` | Custom rule with params |
+| `FIXED_ONE_TIME` | One-time penalty |
+
+Default rule: Days 1–5 = 10 ETB/day, Day 6+ = 20 ETB/day.
+
+## Database Schema (Key Tables)
+
+- `admins` — Single admin enforcement
+- `members` — Member profiles with normalized phones
+- `payment_schedules` — Rule definitions for recurring payments
+- `schedule_occurrences` — Concrete due dates for members
+- `penalties` — Per-day penalty records with unique constraint
+- `sms_logs` — Outbox and delivery status logs
+- `notification_jobs` — Background job queue
+- `settings` — JSON configuration (sms_provider, reminders, penalties, payments)
+
+## API Endpoints (Key Ones)
+
+- `GET /api/v1/healthz` — API & DB health check
+- `GET /api/v1/debug/outbound-ip` — Public IP for GeezSMS whitelist verification
+- `GET/POST /api/v1/sms/send` — Manual SMS sending
+- `GET /api/v1/sms/logs` — SMS delivery logs
+- `GET /api/v1/sms/stats` — SMS statistics
+- `POST /api/v1/sms/test/trigger-overdue-scan` — Manually trigger overdue scan
+- `GET /api/v1/settings` — SMS provider configuration
+- `GET /api/v1/auth/login` — Admin authentication
+- `GET /api/v1/members` — Member management
+- `GET /api/v1/payments` — Payment recording and history
+- `GET /api/v1/penalties` — Penalty rules and calculations
+- `GET /api/v1/reports` — Financial reports
+
+## Environment Variables (from `.env.example`)
+
+```
+SMS_ENABLED=true
+SMS_PROVIDER=geezsms
+GEEZSMS_TOKEN=          # Set in Render/dashboard env (never commit)
+GEEZSMS_SENDER=OneCo    # Approved sender name
+GEEZSMS_SHORTCODE_ID=1525  # Approved shortcode
+DATABASE_URL=           # PostgreSQL connection string (never commit)
+BASE_URL=http://localhost:4000
+```
+
+## Deployment
+
+### Development
 ```powershell
 cd backend
-cp .env.example .env
 npm install
 npx prisma migrate deploy
-npx prisma db seed
+npm run seed
 npm run setup-admin
 npm run build
-npm run dev
+npm run dev       # Development API + worker on http://localhost:4000
 ```
-API docs are available at `http://localhost:4000/api/docs`.
 
-### 2. Mobile (Flutter)
-```powershell
-cd mobile
-flutter pub get
-flutter run --dart-define=API_BASE_URL=http://10.0.2.2:4000/api/v1
+### Production (Docker)
+```bash
+docker compose up -d --build
+docker compose exec api npx prisma db seed
+docker compose exec api node dist/scripts/setupAdmin.js
 ```
-For a physical Android device on your LAN, replace `10.0.2.2` with your PC's local IP address.
 
-## Android APK Build
-```powershell
-cd mobile
-flutter build apk --release --dart-define=API_BASE_URL=https://api.yourdomain.com/api/v1
+### Production (Render)
+Deployment is configured via `render.yaml` (Render Blueprint). Push to `main` triggers automatic deploy:
+1. `npm ci --include=dev`
+2. `npx prisma generate`
+3. `npx prisma migrate deploy`
+4. `npx prisma db seed`
+5. `npm run build`
+
+**Before deploying SMS changes**: Run `cancel_jobs.js` against the Render DB to clear stale jobs:
+```bash
+DATABASE_URL=<render-db-url> node cancel_jobs.js
 ```
-Output APK: `mobile/build/app/outputs/flutter-apk/app-release.apk`.
+This prints the count of pending/running/failed SEND_SMS and RETRY_FAILED_SMS jobs and waits for confirmation before cancelling.
 
-## Production Deployment (Docker Compose)
-1. Copy `backend/.env.example` to `backend/.env` and replace `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, and `SETUP_TOKEN`.
-2. Start services:
-   ```bash
-   docker compose up -d --build
-   ```
-3. Run seed & initial admin setup:
-   ```bash
-   docker compose exec api npx prisma db seed
-   docker compose exec api node dist/scripts/setupAdmin.js
-   ```
-4. Place Nginx or Caddy in front of port `4000` for HTTPS termination.
-5. Database backups: run `npm run backup` (uses `pg_dump`).
+## Security Considerations
 
-## Deploy to Render (hosted, no Docker)
-The repo root contains a `render.yaml` Blueprint that provisions the API web
-service plus a managed PostgreSQL database:
+- Admin account enforced at database level (cannot create second admin)
+- All secrets (GEEZSMS_TOKEN, DATABASE_URL) must be set in environment/secrets manager, never in code
+- `.env` is in `.gitignore` and never committed
+- DATABASE_URL and other credentials never returned in API responses
+- Rate limiting enabled (300 requests per 60 seconds)
+- IP whitelist verification via `GET /api/v1/debug/outbound-ip`
 
-1. Render Dashboard → **New → Blueprint** → select this repo → **Apply**.
-2. Copy `SETUP_TOKEN` from the service's Environment tab and create the first
-   admin via `POST /api/v1/auth/setup` (see guide).
-3. Health check: `https://membapay-api.onrender.com/api/v1/healthz`.
+## Observability
 
-Full walkthrough, environment variable reference, free-plan limits and
-troubleshooting: [`docs/RENDER_DEPLOY.md`](docs/RENDER_DEPLOY.md).
+The system logs extensively at every decision point:
+- Provider selection (GeezSMS vs Console fallback)
+- Phone normalization and validation
+- Adapter request/response details (URL with token masked, HTTP status, raw body)
+- Retry attempts and failures
+- Job queue status
+- Startup configuration: resolved provider, SMS_ENABLED, token present (not value), sender, shortcode_id
 
-## SMS Provider Configuration
-By default, MembaPay uses `ConsoleSmsAdapter` (logs messages to `sms_logs` without live carrier delivery). To enable live SMS delivery, configure your Ethiopian or HTTP SMS gateway endpoint, auth type, sender ID, and API key in **Settings -> SMS Provider Configuration** (credentials remain on the backend only).
+## Known Fixes Applied
 
+1. **GeezSMS adapter contract**: GET with `sender=OneCo` and `shortcode_id=1525`
+2. **Numeric token rejection**: Rejects numeric-only `GEEZSMS_TOKEN`
+3. **Retry cap enforcement**: `retryCount < maxRetries` allows exactly 3 retries
+4. **providerMessageId**: Extracted from response `api_log_id`, null if absent (no timestamp generation)
+5. **DUE_TODAY/OVERDUE dedup**: One occurrence on one calendar day gets only one automatic SMS
+6. **Loud Console fallback**: Warning logged with reason when falling back
+7. **Cancel script**: `cancel_jobs.js` clears stale SEND_SMS jobs before deploy
+8. **Oromo template fix**: Removed trailing " dha" that caused "Birr Birr" duplication
+
+## License
+
+UNLICENSED — Copyright (c) MembaPay 2026
