@@ -257,7 +257,6 @@ export async function applyPenaltiesForOccurrence(
 
     let created = 0;
     let amounts = 0n;
-    let penaltyTotal = occurrence.penaltyMinor;
 
     for (const item of plan) {
       try {
@@ -277,7 +276,6 @@ export async function applyPenaltiesForOccurrence(
         });
         created += 1;
         amounts += item.amountMinor;
-        penaltyTotal += item.amountMinor;
       } catch (err) {
         // Unique violation = the day was already charged by a concurrent run.
         if ((err as { code?: string }).code === 'P2002') continue;
@@ -286,9 +284,14 @@ export async function applyPenaltiesForOccurrence(
     }
 
     if (created > 0) {
+      // Increment only the days this transaction actually created. Writing an
+      // absolute total computed from the occurrence row read at the top of the
+      // transaction would be a lost update: the 06:15 penalty scan and the
+      // overdue SMS scan can run concurrently, and whichever commits second
+      // would erase the other's penalty days.
       await client.scheduleOccurrence.update({
         where: { id: occurrence.id },
-        data: { penaltyMinor: penaltyTotal },
+        data: { penaltyMinor: { increment: amounts } },
       });
     }
     return { created, amounts };
