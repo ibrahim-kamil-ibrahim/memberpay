@@ -2,7 +2,7 @@ import { prisma } from '../db/prisma';
 import { addDays, diffDays, todayIn, toCalendarDate } from '../lib/dates';
 import { formatMinor } from '../lib/money';
 import { logger } from '../lib/logger';
-import { enqueueJob, registerHandler } from '../queue';
+import { DeadJobError, enqueueJob, registerHandler } from '../queue';
 import { applyPenaltiesForAllSchedules, applyPenaltiesForOccurrence, getEffectiveRule } from '../services/penaltyService';
 import { ensureOccurrences, OCCURRENCE_HORIZON_DAYS, refreshScheduleDueDates } from '../services/scheduleService';
 import { getReminders } from '../services/settingsService';
@@ -303,7 +303,12 @@ registerHandler('OVERDUE_SMS_SCAN', async () => {
 registerHandler('SEND_SMS', async (job: NotificationJob) => {
   const payload = job.payload as { smsLogId?: string };
   if (!payload?.smsLogId) throw new Error('SEND_SMS job is missing smsLogId');
-  await processSmsLog(payload.smsLogId);
+  const status = await processSmsLog(payload.smsLogId);
+  // FAILED here means "log not found": nothing to send and nothing to retry,
+  // so let the queue mark the job dead instead of backing off and retrying.
+  if (status === 'FAILED') {
+    throw new DeadJobError(`SMS log ${payload.smsLogId} not found — cannot send, not retrying`);
+  }
 });
 
 // ---------------------------------------------------------------------------

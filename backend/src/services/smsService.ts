@@ -117,11 +117,10 @@ export function countParts(message: string): number {
 export async function processSmsLog(smsLogId: string): Promise<SmsStatus> {
   const log = await prisma.smsLog.findUnique({ where: { id: smsLogId } });
   if (!log) {
-    // SMS log not found — mark the job dead (no retry, not success).
-    await prisma.smsLog.update({
-      where: { id: smsLogId },
-      data: { status: 'FAILED', errorMessage: 'SMS log not found' },
-    });
+    // The row does not exist, so an update would throw P2025 before we could
+    // return anything — and there is nothing to retry anyway. Log loudly and
+    // return FAILED; the SEND_SMS handler turns this into a dead job.
+    logger.error({ smsLogId }, 'SMS log not found — returning FAILED without touching the database');
     return 'FAILED' as const;
   }
   if (log.status === 'SENT' || log.status === 'DELIVERED' || log.status === 'SIMULATED' || log.status === 'CANCELLED') return log.status;

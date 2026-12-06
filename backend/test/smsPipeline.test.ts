@@ -279,3 +279,59 @@ describe('Issue 3 — non-delivering adapters produce SIMULATED, never SENT', ()
     expect(stats.deliveredRate).toBe(100);
   });
 });
+
+describe('Issue 5 — missing sms_log is a dead end, not a crash', () => {
+  it('processSmsLog returns FAILED without updating or requeueing', async () => {
+    const smsMod = await import('../src/services/smsService');
+    vi.spyOn(prisma.smsLog, 'findUnique').mockResolvedValue(null as never);
+    const updateSpy = vi.spyOn(prisma.smsLog, 'update');
+    const enqueueSpy = vi.spyOn(await import('../src/queue'), 'enqueueJob');
+
+    const status = await smsMod.processSmsLog('does-not-exist');
+
+    expect(status).toBe('FAILED'); // resolved, not thrown
+    expect(updateSpy).not.toHaveBeenCalled(); // no P2025
+    expect(enqueueSpy).not.toHaveBeenCalled(); // no retry scheduled
+  });
+
+  it('a SEND_SMS job for a missing log is marked FAILED with no requeue', async () => {
+    const smsMod = await import('../src/services/smsService');
+    const queueMod = await import('../src/queue');
+    vi.spyOn(prisma.smsLog, 'findUnique').mockResolvedValue(null as never);
+    const jobUpdateSpy = vi.spyOn(prisma.notificationJob, 'update');
+
+    // The registered SEND_SMS handler lives in handlers.ts — drive it through
+    // runDueJobs() with a claimed job whose payload points at a missing log.
+    await import('../src/jobs/handlers');
+    vi.spyOn(prisma.notificationJob, 'findUnique').mockResolvedValue(null as never);
+    vi.spyOn(queueMod, 'reclaimStaleJobs').mockResolvedValue(0);
+    vi.spyOn(prisma, '$queryRaw' as never).mockResolvedValue([
+      {
+        id: 'job-1',
+        type: 'SEND_SMS',
+        payload: { smsLogId: 'does-not-exist' },
+        status: 'RUNNING',
+        attempts: 1,
+        maxAttempts: 5,
+        runAt: new Date(),
+        lockedAt: new Date(),
+        lockedBy: 'test',
+        idempotencyKey: null,
+        relatedType: null,
+        relatedId: null,
+        lastError: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        completedAt: null,
+      },
+    ] as never);
+
+    const res = await queueMod.runDueJobs(10);
+
+    expect(res.failed).toBe(1);
+    // Dead job: status FAILED directly, never back to PENDING for a retry.
+    const update = jobUpdateSpy.mock.calls.find((c) => c[0]?.where?.id === 'job-1');
+    expect(update?.[0].data.status).toBe('FAILED');
+    expect(update?.[0].data.runAt).toBeUndefined();
+  });
+});

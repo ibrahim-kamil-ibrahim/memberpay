@@ -153,6 +153,18 @@ export async function isJobPending(idempotencyKey: string): Promise<boolean> {
   return !!job && (job.status === 'PENDING' || job.status === 'RUNNING');
 }
 
+/**
+ * Thrown by a handler when the job can never succeed (e.g. its payload row
+ * no longer exists). runDueJobs() marks the job FAILED immediately instead
+ * of retrying with backoff.
+ */
+export class DeadJobError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DeadJobError';
+  }
+}
+
 export type JobHandler = (job: NotificationJob) => Promise<void>;
 
 const handlers = new Map<JobType, JobHandler>();
@@ -174,6 +186,15 @@ export async function runDueJobs(limit = 10): Promise<{ processed: number; faile
     } catch (err) {
       failed += 1;
       const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof DeadJobError) {
+        // Dead letter: no amount of retrying will fix this. Mark FAILED now.
+        logger.error({ jobId: job.id, type: job.type, err: message }, 'job marked dead (no retry)');
+        await prisma.notificationJob.update({
+          where: { id: job.id },
+          data: { status: 'FAILED', lastError: message.slice(0, 2000), lockedAt: null, lockedBy: null },
+        });
+        continue;
+      }
       logger.error({ jobId: job.id, type: job.type, attempt: job.attempts, err: message }, 'job failed');
       await failJob(job.id, message);
     }
