@@ -5,6 +5,7 @@ import { CalendarDate, formatDate, todayIn, toCalendarDate } from '../lib/dates'
 import { formatMinor } from '../lib/money';
 import { enqueueJob } from '../queue';
 import { getAdapter } from '../sms';
+import { getProviderHealth, recordSmsResult, ProviderHealth } from '../sms/providerHealth';
 import { getReminders, getSmsProviderSettings } from './settingsService';
 import type { SmsStatus, SmsType, Prisma } from '@prisma/client';
 
@@ -150,6 +151,7 @@ export async function processSmsLog(smsLogId: string): Promise<SmsStatus> {
         deliveredAt: null,
       },
     });
+    recordSmsResult({ provider: adapter.name, delivers: adapter.delivers, success: true });
     return simulated ? 'SIMULATED' : 'SENT';
   }
 
@@ -162,6 +164,12 @@ export async function processSmsLog(smsLogId: string): Promise<SmsStatus> {
       retryCount,
       errorMessage: result.error?.slice(0, 1000) ?? 'Unknown provider error',
     },
+  });
+  recordSmsResult({
+    provider: adapter.name,
+    delivers: adapter.delivers,
+    success: false,
+    error: result.error ?? 'Unknown provider error',
   });
 
   if (canRetry) {
@@ -450,6 +458,7 @@ export async function getSmsStats(from?: CalendarDate, to?: CalendarDate): Promi
   byType: Record<string, number>;
   deliveredRate: number;
   providerDeliversLive: boolean;
+  providerHealth: ProviderHealth;
 }> {
   const where: Prisma.SmsLogWhereInput = {};
   if (from || to) {
@@ -479,6 +488,7 @@ export async function getSmsStats(from?: CalendarDate, to?: CalendarDate): Promi
     byType: typeMap,
     deliveredRate: liveTotal > 0 ? Math.round((delivered / liveTotal) * 1000) / 10 : 0,
     providerDeliversLive: provider.provider !== 'console',
+    providerHealth: await getProviderHealth(),
   };
 }
 
@@ -545,6 +555,7 @@ export async function sendSmsGeezSms(phone: string, message: string): Promise<{
 
     if (result.success) {
       // Log successful send attempt
+      recordSmsResult({ provider: adapter.name, delivers: true, success: true });
       try {
         const { prisma } = await import('../db/prisma');
         await prisma.smsLog.create({
@@ -574,6 +585,7 @@ export async function sendSmsGeezSms(phone: string, message: string): Promise<{
       // Log failed send attempt
       const errMsg = result.error ?? 'Unknown GeezSMS error';
       logger.warn({ phone, error: errMsg, rawResponse: result.raw }, 'GeezSMS send returned non-success');
+      recordSmsResult({ provider: adapter.name, delivers: true, success: false, error: errMsg });
 
       try {
         const { prisma } = await import('../db/prisma');
@@ -605,6 +617,7 @@ export async function sendSmsGeezSms(phone: string, message: string): Promise<{
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.error({ phone, error: msg }, 'GeezSMS unexpected exception');
+    recordSmsResult({ provider: 'geezsms', delivers: true, success: false, error: msg });
 
     // Log the error attempt
     try {

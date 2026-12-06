@@ -335,3 +335,105 @@ describe('Issue 5 — missing sms_log is a dead end, not a crash', () => {
     expect(update?.[0].data.runAt).toBeUndefined();
   });
 });
+
+describe('Issue 8 — provider failure health signal', () => {
+  const liveLog = {
+    id: 'log-1',
+    memberId: null,
+    recipient: '251980030903',
+    message: 'Test',
+    messageType: 'MANUAL',
+    status: 'QUEUED',
+    provider: null,
+    providerMessageId: null,
+    retryCount: 0,
+    maxRetries: 3,
+    errorMessage: null,
+    idempotencyKey: 'manual:test:1',
+    encoded: 'GSM7',
+    parts: 1,
+    scheduledAt: new Date(),
+    sentAt: null,
+    deliveredAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  it('logs a loud error at the threshold and recovers on the next success', async () => {
+    const health = await import('../src/sms/providerHealth');
+    health.resetProviderHealth();
+    const { logger } = await import('../src/lib/logger');
+    const errorSpy = vi.spyOn(logger, 'error');
+
+    const smsMod = await import('../src/services/smsService');
+    const smsIndex = await import('../src/sms');
+    const queueMod = await import('../src/queue');
+    vi.spyOn(queueMod, 'enqueueJob').mockResolvedValue({ id: 'job-x', created: true });
+    vi.spyOn(prisma.smsLog, 'findUnique').mockResolvedValue(liveLog as never);
+    vi.spyOn(prisma.smsLog, 'update').mockResolvedValue(liveLog as never);
+    vi.spyOn(smsIndex, 'getAdapter').mockResolvedValue({
+      name: 'geezsms',
+      delivers: true,
+      send: vi.fn().mockResolvedValue({ success: false, error: 'Insufficient balance' }),
+    } as never);
+
+    for (let i = 0; i < 5; i++) {
+      await expect(smsMod.processSmsLog('log-1')).rejects.toThrow('Insufficient balance');
+    }
+
+    const loud = errorSpy.mock.calls.filter((c) => String(c[1]).includes('possible token balance or provider problem'));
+    expect(loud).toHaveLength(1); // exactly at the threshold (default 5)
+
+    const h = await health.getProviderHealth();
+    expect(h.consecutiveFailures).toBe(5);
+    expect(h.lastError).toBe('Insufficient balance');
+    expect(h.lastSuccessAt).toBeNull();
+
+    // A success resets the streak and stamps lastSuccessAt.
+    vi.spyOn(smsIndex, 'getAdapter').mockResolvedValue({
+      name: 'geezsms',
+      delivers: true,
+      send: vi.fn().mockResolvedValue({ success: true }),
+    } as never);
+    await expect(smsMod.processSmsLog('log-1')).resolves.toBe('SENT');
+
+    const after = await health.getProviderHealth();
+    expect(after.consecutiveFailures).toBe(0);
+    expect(after.lastError).toBeNull();
+    expect(after.lastSuccessAt).toBeInstanceOf(Date);
+    errorSpy.mockRestore();
+  });
+
+  it('derives the streak from recent sms_logs when the process has not sent yet', async () => {
+    const health = await import('../src/sms/providerHealth');
+    health.resetProviderHealth(); // models a fresh restart
+
+    vi.spyOn(prisma.smsLog, 'findMany').mockResolvedValue([
+      { status: 'FAILED', provider: 'geezsms', errorMessage: 'Insufficient balance', sentAt: new Date('2026-12-06T08:00:00.000Z'), createdAt: new Date('2026-12-06T08:00:00.000Z') },
+      { status: 'FAILED', provider: null, errorMessage: 'Request timeout', sentAt: null, createdAt: new Date('2026-12-06T07:00:00.000Z') },
+      { status: 'SENT', provider: 'geezsms', errorMessage: null, sentAt: new Date('2026-12-06T06:00:00.000Z'), createdAt: new Date('2026-12-06T06:00:00.000Z') },
+      { status: 'SENT', provider: 'geezsms', errorMessage: null, sentAt: new Date('2026-12-06T05:00:00.000Z'), createdAt: new Date('2026-12-06T05:00:00.000Z') },
+    ] as never);
+
+    const h = await health.getProviderHealth();
+    expect(h.consecutiveFailures).toBe(2); // streak of failures before the newest success
+    expect(h.lastError).toBe('Insufficient balance');
+    expect(h.lastSuccessAt).toEqual(new Date('2026-12-06T06:00:00.000Z'));
+  });
+
+  it('exposes providerHealth in GET /sms/stats', async () => {
+    const health = await import('../src/sms/providerHealth');
+    health.resetProviderHealth();
+    const smsMod = await import('../src/services/smsService');
+    vi.spyOn(prisma.smsLog, 'count').mockResolvedValue(0);
+    vi.spyOn(prisma.smsLog, 'groupBy').mockResolvedValue([] as never);
+    vi.spyOn(prisma.smsLog, 'findMany').mockResolvedValue([] as never);
+
+    const stats = await smsMod.getSmsStats();
+    expect(stats.providerHealth).toEqual({
+      consecutiveFailures: 0,
+      lastError: null,
+      lastSuccessAt: null,
+    });
+  });
+});

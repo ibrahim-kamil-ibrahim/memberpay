@@ -14,6 +14,7 @@ const EnvSchema = z.object({
   GEEZSMS_TOKEN: z.string().optional(),
   GEEZSMS_SENDER: z.string().optional(),
   GEEZSMS_SHORTCODE_ID: z.string().optional(),
+  SMS_FAILURE_THRESHOLD: z.coerce.number().int().positive().default(5),
 
   JWT_ACCESS_SECRET: z.string().min(16),
   JWT_REFRESH_SECRET: z.string().min(16),
