@@ -31,13 +31,23 @@ class AuthCubit extends Cubit<AuthState> {
 
   Future<void> checkSession() async {
     emit(AuthLoading());
-    final admin = await repo.restoreSession();
-    if (admin != null) {
-      emit(AuthAuthenticated(admin));
-    } else {
+    try {
+      final admin = await repo.restoreSession();
+      if (admin != null) {
+        emit(AuthAuthenticated(admin));
+      } else {
+        emit(AuthUnauthenticated());
+      }
+    } catch (_) {
+      // A storage/parse error must never hang the splash screen.
       emit(AuthUnauthenticated());
     }
   }
+
+  /// The user chose to type the password instead of using biometrics.
+  /// Shows the login screen without revoking the stored session — a
+  /// successful login() simply replaces the tokens.
+  void requirePassword() => emit(AuthUnauthenticated());
 
   Future<void> login(String username, String password) async {
     emit(AuthLoading());

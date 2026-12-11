@@ -45,7 +45,11 @@ class ApiClient {
             if (refreshToken != null && refreshToken.isNotEmpty) {
               _refreshing = true;
               try {
-                final refreshRes = await Dio(BaseOptions(baseUrl: dio.options.baseUrl)).post(
+                final refreshRes = await Dio(BaseOptions(
+                  baseUrl: dio.options.baseUrl,
+                  connectTimeout: const Duration(seconds: 15),
+                  receiveTimeout: const Duration(seconds: 25),
+                )).post(
                   '/auth/refresh',
                   data: {'refreshToken': refreshToken},
                 );
@@ -59,9 +63,15 @@ class ApiClient {
                 final retried = await dio.fetch(opts);
                 _refreshing = false;
                 return handler.resolve(retried);
-              } catch (_) {
+              } catch (e) {
                 _refreshing = false;
-                await tokenStorage.clearTokens();
+                // Only an explicit rejection (401/403) means the session is
+                // dead. Timeouts, 5xx and network errors keep the tokens so a
+                // transient failure can't silently log the user out.
+                final refreshStatus = (e is DioException) ? e.response?.statusCode : null;
+                if (refreshStatus == 401 || refreshStatus == 403) {
+                  await tokenStorage.clearTokens();
+                }
               }
             }
           }

@@ -112,7 +112,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                       ),
                       const SizedBox(height: AppSpacing.sm),
                       TextButton(
-                        onPressed: () => context.read<AuthCubit>().logout(),
+                        onPressed: () => context.read<AuthCubit>().requirePassword(),
                         child: Text('Sign in with password', style: TextStyle(color: Colors.white.withValues(alpha: 0.8))),
                       ),
                     ] else
