@@ -10,29 +10,65 @@ import { reclaimStaleJobs, startQueueScheduler, stopQueueScheduler } from './que
 const app = createApp();
 
 let scanTimer: NodeJS.Timeout | null = null;
+let workerBootTimer: NodeJS.Timeout | null = null;
+let shuttingDown = false;
 
-const server = app.listen(env.PORT, async () => {
+/**
+ * Opens the Prisma connection pool up-front so the first HTTP requests of a
+ * cold start don't pay for it (Render free: 0.1 vCPU, every ms counts).
+ */
+async function warmDatabasePool(): Promise<void> {
+  const startedAt = Date.now();
+  try {
+    await Promise.all(Array.from({ length: 4 }, () => prisma.$queryRaw`SELECT 1`));
+    logger.info({ ms: Date.now() - startedAt }, 'database pool warmed');
+  } catch (err) {
+    logger.warn({ err }, 'database pool warmup failed');
+  }
+}
+
+/**
+ * Embedded worker boot: stale-job reclaim + scan ensure + first scheduler
+ * drain is 26+ queries. Running it in the listen callback made it compete
+ * with the very first API requests, so it is deferred instead.
+ */
+async function startEmbeddedWorker(): Promise<void> {
+  if (shuttingDown) return;
+  try {
+    await reclaimStaleJobs();
+    await ensureScanJobs();
+    await startQueueScheduler();
+    scanTimer = setInterval(() => {
+      void ensureScanJobs().catch((err) => logger.error({ err }, 'ensureScanJobs failed'));
+    }, 60 * 60 * 1000);
+    logger.info('embedded background worker started');
+  } catch (err) {
+    logger.error({ err }, 'Failed to start embedded background worker');
+  }
+}
+
+const server = app.listen(env.PORT, () => {
   logger.info({ port: env.PORT, env: env.NODE_ENV }, 'MembaPay API listening');
 
+  // First: warm the pool. Second (after 3s): let the worker boot once the
+  // first requests have been served.
+  void warmDatabasePool();
   if (env.WORKER_ENABLED === 'true') {
-    try {
-      await reclaimStaleJobs();
-      await ensureScanJobs();
-      await startQueueScheduler();
-      scanTimer = setInterval(() => {
-        void ensureScanJobs().catch((err) => logger.error({ err }, 'ensureScanJobs failed'));
-      }, 60 * 60 * 1000);
-    } catch (err) {
-      logger.error({ err }, 'Failed to start embedded background worker');
-    }
+    workerBootTimer = setTimeout(() => {
+      workerBootTimer = null;
+      void startEmbeddedWorker();
+    }, 3_000);
   }
 });
 
-let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, 'shutting down gracefully');
+  if (workerBootTimer) {
+    clearTimeout(workerBootTimer);
+    workerBootTimer = null;
+  }
   if (scanTimer) clearInterval(scanTimer);
   await stopQueueScheduler();
   server.close(() => {
