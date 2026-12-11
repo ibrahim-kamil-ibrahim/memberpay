@@ -277,6 +277,7 @@ model Payment {
 
   @@index([memberId, paymentDate])
   @@index([scheduleId])
+  @@index([createdAt])
   @@map("payments")
 }
 
@@ -392,6 +393,7 @@ model SmsLog {
   @@index([memberId, createdAt])
   @@index([status, scheduledAt])
   @@index([messageType, createdAt])
+  @@index([createdAt])
   @@map("sms_logs")
 }
 
