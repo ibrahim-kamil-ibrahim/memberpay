@@ -2,6 +2,26 @@
 
 Administrator-controlled member management, payment scheduling, penalty calculation, SMS reminder, and financial reporting platform. Designed for single-admin operation — members do not log in.
 
+## Table of Contents
+
+1. [Overview](#overview)
+2. [How It Works](#how-it-works)
+3. [Admin Guide — How to Use](#admin-guide--how-to-use)
+4. [Technical Stack](#technical-stack)
+5. [Project Structure](#project-structure)
+6. [Core Features](#core-features)
+7. [SMS System](#sms-system)
+8. [Penalty Rules](#penalty-rules)
+9. [Database Schema](#database-schema-key-tables)
+10. [API Endpoints](#api-endpoints)
+11. [Environment Variables](#environment-variables-from-envexample)
+12. [Timezone](#timezone)
+13. [Deployment](#deployment)
+14. [Security Considerations](#security-considerations)
+15. [Observability](#observability)
+16. [Known Fixes Applied](#known-fixes-applied)
+17. [License](#license)
+
 ## Overview
 
 MembaPay lets a single administrator:
@@ -11,6 +31,197 @@ MembaPay lets a single administrator:
 - Apply tiered penalty rules (NONE, FIXED_DAILY, PROGRESSIVE_DAILY, CUSTOM_RULE, FIXED_ONE_TIME)
 - Send automatic SMS reminders via GeezSMS (due-today, advance reminder, overdue)
 - Generate financial reports with PDF/Excel export
+
+---
+
+## How It Works
+
+### The moving parts
+
+```
+Flutter app (admin only)  ── HTTPS JSON ──▶  Express API (TypeScript, /api/v1)
+                                                │  JWT auth + Zod validation
+                                                ├── PostgreSQL (Prisma)  ← source of truth
+                                                └── in-process job queue (notification_jobs)
+                                                      ├── SMS adapter: GeezSMS | console | httpApi
+                                                      └── scheduled scans (see timetable below)
+```
+
+There is exactly **one admin account** (enforced by a database trigger). Members never sign in — they only appear as data and receive SMS.
+
+### Request flow (every API call)
+
+1. The app attaches `Authorization: Bearer <access token>` (15 min TTL).
+2. `requireAuth` verifies the JWT signature, then loads the admin row from a **15-second cache** (`src/lib/adminCache.ts`): still exists? still active? `tokenVersion` matches — a password change or *logout all* bumps the version and instantly kills every outstanding token.
+3. Zod validates the body/params → route → service → response shape `{ success, data }`.
+
+### Session flow (mobile: "open fast, stay logged in")
+
+1. **Login once** → access token, rotating refresh token (30 days) and the admin profile are stored in `flutter_secure_storage`.
+2. **On every open** the app decodes `exp` from the stored token *locally*. If it is still valid the user enters **instantly with no network call**, while `/auth/me` refreshes the cached profile in the background.
+3. **On a 401** the interceptor calls `/auth/refresh` and retries the request. Tokens are wiped **only** when the server explicitly answers 401/403 — timeouts, 5xx and network errors keep the session alive.
+4. The user is asked to sign in again **only** when: the app is deleted/cleared, the session sat idle > 30 days, the password was changed/revoked, or **Logout** was pressed.
+
+### Payment lifecycle (the core loop)
+
+1. Admin creates a **member** (phone normalized to `251…`).
+2. Admin creates a **payment schedule** for that member (amount + recurrence).
+3. The nightly `GENERATE_OCCURRENCES` job materializes **schedule_occurrences** — concrete due dates.
+4. Scans decide who to remind/charge: advance reminder → penalty → due-today → overdue SMS.
+5. Admin records a **payment** against an occurrence (full, partial or advance) → receipt number issued, occurrence settles.
+6. Occurrences still unpaid past their due date accrue **penalties** per rule (default: 10 ETB/day for days 1–5, 20 ETB/day from day 6).
+7. Everything rolls up into **reports** (view, PDF, Excel).
+
+### Daily automation timetable (`Africa/Addis_Ababa`)
+
+| Local time | Job | What it does |
+|-----------|-----|--------------|
+| 00:05 | `DAILY_ROLLOVER` | rolls day-boundary state |
+| 04:30 | `GENERATE_OCCURRENCES` | creates upcoming due dates from schedules |
+| 06:00 | `DUE_REMINDER_SCAN` | "due in N days" SMS |
+| 06:15 | `OVERDUE_PENALTY_SCAN` | applies per-day penalties to overdue occurrences |
+| 07:00 | `DUE_TODAY_SCAN` | "due today" SMS |
+| 09:00 | `OVERDUE_SMS_SCAN` | overdue SMS every N days (configurable) |
+| hourly | `ensureScanJobs` | verifies the scans above still exist |
+| every 3 s | queue tick | runs due jobs: `SEND_SMS`, `RETRY_FAILED_SMS`, … |
+
+### Job queue
+
+- Jobs live in the `notification_jobs` table; an in-process scheduler drains them every 3 seconds (Postgres backend — no Redis needed).
+- Every job carries an **idempotency key** (e.g. `auto:OVERDUE:<occId>:<date>`), so a retry can never send the same SMS twice.
+- Stale jobs are reclaimed at boot; failed `SEND_SMS` jobs retry up to 3 times, then stay failed.
+
+### SMS delivery pipeline
+
+```
+queueAutomaticSms() / manual send
+   └─▶ sms_log row created FIRST (PENDING, unique idempotency key)
+         └─▶ SEND_SMS job
+               └─▶ adapter (geezsms | console | httpApi)
+                     ├─▶ SENT       GeezSMS HTTP 200 + error:false
+                     ├─▶ SIMULATED  console adapter — recorded, never delivered
+                     └─▶ FAILED     retry ≤ 3, then give up loudly
+```
+
+### Rules that never bend
+
+- **Money** is always BIGINT minor units (1/100 Birr) — `12550` = `125.50 Birr`, no floats anywhere.
+- **Dates** are always resolved through `APP_TIMEZONE` (`Africa/Addis_Ababa`) via `src/lib/dates.ts`.
+- **Phones** are always normalized to `/^251\d{9}$/` before storage or sending.
+
+---
+
+## Admin Guide — How to Use
+
+### 0. First install (one time)
+
+**Local development**
+
+```powershell
+cd backend
+npm install
+npx prisma migrate deploy
+npm run seed
+npm run setup-admin        # creates the first admin
+npm run build
+npm run dev                # API + worker on http://localhost:4000
+```
+
+`npm run setup-admin` creates `admin` / `Admin@12345!` unless you override `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_FULL_NAME`, `ADMIN_EMAIL`. **Change this password immediately** (Settings → Admin Profile).
+
+**Production (Render)** — push to `main`, Render runs `migrate deploy` + seed automatically. Then create the first admin with the `SETUP_TOKEN` from the Render dashboard (Environment tab):
+
+```bash
+curl -X POST https://membapay-api.onrender.com/api/v1/auth/setup \
+  -H "Content-Type: application/json" \
+  -d '{"setupToken":"<SETUP_TOKEN>","username":"admin","password":"<4-10 chars>","fullName":"Your Name"}'
+```
+
+A database trigger guarantees a second admin can never be created.
+
+**Build the app**: `cd mobile && flutter run` (or `flutter build apk` for a release APK).
+
+### 1. Sign in — and staying signed in
+
+- First open: enter username + password **once**.
+- Optionally enable **Biometric App Lock** (Settings) — fingerprint/face on every open.
+- After that the app opens straight to the dashboard on every launch (see [Session flow](#session-flow-mobile-open-fast-stay-logged-in)).
+
+| Situation | Asked to sign in again? |
+|-----------|------------------------|
+| Normal open (any day) | **No** — instant auto-login |
+| App deleted / cleared data | Yes |
+| Idle for more than 30 days | Yes |
+| Password changed (yours or via recovery) | Yes — all sessions revoked |
+| Pressed **Logout** | Yes |
+
+### 2. Dashboard (home)
+
+- Financial totals: collected vs outstanding, member counts, due/overdue figures.
+- **Quick actions**: Add Member · Record Payment · **SMS Center** · Reports.
+- Shortcuts: Payment History · Penalty Management · Reports · Admin Profile.
+- Monthly **payment calendar** widget → tap through to due dates and overdue items.
+- Recent payments and recent SMS lists.
+
+### 3. Members (bottom nav → Members)
+
+- **List & search** by name, member number, or phone.
+- **Add member** (`+`): full name, phone (`09…` or `+251…` — normalized automatically), preferred language (Afaan Oromoo / English), status. Dummy/placeholder numbers are rejected.
+- **Member detail**: profile, payment summary (paid/outstanding), schedule list, payment history, penalties, and a **Send SMS** button.
+- **Edit** the member, **Archive** it (archived members are skipped by every automatic SMS scan), **Restore**, or **Delete**.
+
+### 4. Payment schedules (bottom nav → Payments → Schedules)
+
+- **Create** a schedule for a member: amount (Birr), recurrence — `ONE_TIME`, `DAILY`, `WEEKLY`, `MONTHLY`, `CUSTOM`, `EXPLICIT_DATES` — plus start date/due day.
+- The system generates concrete due dates nightly; you never type them by hand.
+- **Pause** / **Resume** / **Cancel** a schedule at any time.
+- On an occurrence: mark **not paid** (pushes it forward) or **extend** the due date.
+
+### 5. Recording payments (Payments → Record Payment)
+
+- Pick the member, enter the amount (full, partial, or **advance**), method (CASH…), date and an optional note.
+- A **receipt number** is generated; money is stored in minor units so totals never drift.
+- **Payment History** — every payment with receipts; **Payment Calendar** — the month's due dates and overdue items.
+- Credits can be applied with `POST /api/v1/payments/apply-credit`.
+
+### 6. Penalties (Payments → Penalty Management)
+
+- **Rules** (versioned — historical penalties keep their snapshot): `NONE`, `FIXED_DAILY`, `PROGRESSIVE_DAILY`, `CUSTOM_RULE`, `FIXED_ONE_TIME`.
+- Default rule: **days 1–5 = 10 ETB/day, day 6+ = 20 ETB/day**.
+- **Run scan** applies penalties now (the same thing the 06:15 job does nightly).
+- Add a **manual** penalty, **waive** part of it, or **cancel** it.
+
+### 7. SMS Center (Dashboard → SMS Center)
+
+- **Send bulk SMS**: toggle *all active members* or pick one member, type the message (max 1000 chars) → `Queued: N • Skipped: M` (skips archived members).
+- **Templates** (toolbar button): the 7 message types × 2 languages (Afaan Oromoo + English) that power the automatic scans — edit wording, preview before saving.
+- **SMS Logs**: every message with recipient, type, status and provider.
+- Automatic reminders are sent by the scans in the timetable; money values already include the currency word (`10.00 Birr`), so never write "Birr" next to `{amount}` in a template.
+
+### 8. Reports (Dashboard/Settings → Reports)
+
+- Financial summary on screen, then export **PDF** or **Excel** (`GET /api/v1/reports/export/pdf|excel`).
+
+### 9. Settings (bottom nav → Settings)
+
+| Item | What it does |
+|------|--------------|
+| **Admin Profile** | name, email, change password (4–10 characters). Changing the password **revokes every session** — you must sign in again everywhere. |
+| **Language** | Afaan Oromoo ⇄ English (app-wide) |
+| **Biometric App Lock** | fingerprint/face unlock on app open |
+| **SMS Provider Configuration** | provider, API endpoint, sender ID, API key |
+| **Reports** | shortcut to the reports screen |
+| **Logout** | ends the session on this device (server-side refresh token revoked) |
+
+### 10. Suggested daily routine
+
+1. Open the app → check the dashboard (collected / outstanding / due today).
+2. Record yesterday's cash payments (Record Payment → receipt issued).
+3. Glance at **Penalty Management** for new overdue penalties.
+4. Once a week: review SMS Logs for `FAILED` rows and check `providerHealth` in `GET /api/v1/sms/stats`.
+5. Once a month: export the PDF/Excel report for your records.
+
+---
 
 ## Technical Stack
 
@@ -149,20 +360,34 @@ Default rule: Days 1–5 = 10 ETB/day, Day 6+ = 20 ETB/day.
 - `notification_jobs` — Background job queue
 - `settings` — JSON configuration (sms_provider, reminders, penalties, payments)
 
-## API Endpoints (Key Ones)
+## API Endpoints
 
-- `GET /api/v1/healthz` — API & DB health check
-- `GET /api/v1/debug/outbound-ip` — Public IP for GeezSMS whitelist verification
-- `GET/POST /api/v1/sms/send` — Manual SMS sending
-- `GET /api/v1/sms/logs` — SMS delivery logs
-- `GET /api/v1/sms/stats` — SMS statistics
-- `POST /api/v1/sms/test/trigger-overdue-scan` — Manually trigger overdue scan
-- `GET /api/v1/settings` — SMS provider configuration
-- `GET /api/v1/auth/login` — Admin authentication
-- `GET /api/v1/members` — Member management
-- `GET /api/v1/payments` — Payment recording and history
-- `GET /api/v1/penalties` — Penalty rules and calculations
-- `GET /api/v1/reports` — Financial reports
+Base URL: `/api/v1`. Interactive Swagger docs: **`GET /api/docs`**.
+
+### Public
+| Method & path | Purpose |
+|--------------|---------|
+| `GET /healthz` | API + DB health check (`{ ok, db, environment, timezone }`) |
+| `GET /debug/outbound-ip` | Public IP for GeezSMS whitelist verification |
+| `POST /auth/setup` | Create the first admin (requires `SETUP_TOKEN`) |
+| `POST /auth/login` | Sign in → access + refresh token |
+| `POST /auth/refresh` | Rotate the refresh token |
+| `GET /auth/setup-status` | Whether the first admin exists yet |
+| `POST /auth/request-recovery` / `POST /auth/reset-password` | Password recovery via `SETUP_TOKEN` |
+
+### Authenticated (Bearer token)
+| Resource | Endpoints |
+|---------|-----------|
+| Session | `GET /auth/me`, `POST /auth/logout`, `POST /auth/logout-all`, `POST /auth/change-password` |
+| Dashboard | `GET /dashboard` |
+| Members | `GET /members`, `POST /members`, `GET /members/search`, `GET /members/:id`, `PUT /members/:id`, `POST /members/:id/archive`, `POST /members/:id/restore`, `DELETE /members/:id`, `GET/POST /members/:id/summary` |
+| Schedules | `GET /schedules`, `POST /schedules`, `GET /schedules/:id`, `PUT /schedules/:id`, `POST /schedules/:id/pause|resume|cancel`, `GET /schedules/occurrences`, `POST /schedules/occurrences/:id/not-paid|extend` |
+| Payments | `GET /payments`, `GET /payments/member/:memberId`, `GET /payments/:id`, `POST /payments`, `POST /payments/apply-credit` |
+| Penalties | `GET /penalties`, `GET/POST /penalties/rules`, `PUT /penalties/rules/:id`, `POST /penalties/manual`, `POST /penalties/run-scan`, `POST /penalties/:id/waive|cancel` |
+| SMS | `GET /sms/logs`, `GET /sms/stats` (incl. `providerHealth`), `POST /sms/send`, `GET/PUT /sms/templates`, `POST /sms/templates/preview`, `POST /sms/test`, `POST /sms/test/trigger-overdue-scan` |
+| Reports | `GET /reports`, `GET /reports/export/pdf`, `GET /reports/export/excel` |
+| Settings | `GET /settings`, `GET/PUT /settings/sms-provider`, `GET/PUT /settings/reminders`, `PUT /settings/:key` |
+| Admin | `GET /admin/profile`, `PUT /admin/profile`, `GET /admin/audit-logs` |
 
 ## Environment Variables (from `.env.example`)
 
@@ -222,6 +447,11 @@ DATABASE_URL=<render-db-url> node cancel_jobs.js
 ```
 This prints the count of pending/running/failed SEND_SMS and RETRY_FAILED_SMS jobs and waits for confirmation before cancelling.
 
+**One-off data fixes** (safe, idempotent, print before/after):
+```bash
+DATABASE_URL=<render-db-url> node backend/fix_birr.js          # doubled "Birr Birr" in templates + logs
+```
+
 ## Security Considerations
 
 - Admin account enforced at database level (cannot create second admin)
@@ -230,6 +460,7 @@ This prints the count of pending/running/failed SEND_SMS and RETRY_FAILED_SMS jo
 - DATABASE_URL and other credentials never returned in API responses
 - Rate limiting enabled (300 requests per 60 seconds)
 - IP whitelist verification via `GET /api/v1/debug/outbound-ip`
+- Access tokens expire in 15 min; refresh tokens rotate on every use and die after 30 days idle; a password change bumps `tokenVersion` and revokes every session instantly
 
 ## Observability
 
@@ -240,7 +471,7 @@ The system logs extensively at every decision point:
 - Retry attempts and failures
 - Job queue status
 - Provider health: loud `possible token balance or provider problem` error after `SMS_FAILURE_THRESHOLD` (default 5) consecutive live-send failures; current streak in `GET /api/v1/sms/stats` → `providerHealth`
-- Startup configuration: resolved provider, SMS_ENABLED, token present (not value), sender, shortcode_id
+- Startup configuration: resolved provider, SMS_ENABLED, token present (not value), sender, shortcode_id, database pool warm-up
 
 ## Known Fixes Applied
 
@@ -259,6 +490,9 @@ The system logs extensively at every decision point:
 13. **Penalty idempotency + race**: `applyPenaltiesForOccurrence()` respects the `(occurrence_id, penalty_date)` unique constraint (P2002 skip) and updates `penaltyMinor` by `increment`, so the 06:15 penalty scan and the overdue SMS scan can run concurrently without erasing each other's days
 14. **Timezone**: All scheduler hours, idempotency-key date/hour parts and "today" use `APP_TIMEZONE` via `hourIn()`/`todayIn()` — see the Timezone section
 15. **Provider failure monitoring**: `SMS_FAILURE_THRESHOLD` (default 5) consecutive live-send failures log a loud "possible token balance or provider problem" error, and `GET /api/v1/sms/stats` exposes `providerHealth: { consecutiveFailures, lastError, lastSuccessAt }` (in-memory, derived from recent `sms_logs` after a restart)
+16. **Doubled currency**: `moneyVar()` already appends " Birr" to every money value; `backend/fix_birr.js` removes a literal currency word from stored templates and historical `sms_logs` (idempotent, run per database)
+17. **Fast open, persistent session (mobile)**: the app restores the session from local storage using the JWT `exp` claim (instant open, no network), keeps tokens across transient refresh failures, and only revokes on an explicit 401/403, app deletion, >30-day idle, password change, or Logout
+18. **Startup & request performance (backend)**: Prisma pool warmed at listen, embedded worker boot deferred 3 s, `requireAuth` admin row cached for 15 s (invalidated on every `tokenVersion` bump), and `payments`/`sms_logs` indexed on `created_at`
 
 ## License
 
