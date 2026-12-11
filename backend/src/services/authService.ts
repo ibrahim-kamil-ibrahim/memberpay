@@ -1,6 +1,7 @@
 import { prisma, withTransaction, Tx } from '../db/prisma';
 import { env } from '../config/env';
 import { errors } from '../lib/errors';
+import { invalidateAdminCache } from '../lib/adminCache';
 import { checkPasswordPolicy, hashPassword, randomToken, sha256, verifyPassword } from '../lib/password';
 import { signAccessToken } from '../lib/tokens';
 import { recordAudit } from './auditService';
@@ -220,6 +221,7 @@ export async function logoutAll(ctx: AuthContext): Promise<void> {
       data: { revokedAt: new Date() },
     });
   });
+  invalidateAdminCache(ctx.adminId);
   await recordAudit({ adminId: ctx.adminId, action: 'AUTH_LOGOUT_ALL', entityType: 'admin', entityId: ctx.adminId, ip: ctx.ip });
 }
 
@@ -250,6 +252,7 @@ export async function changePassword(
     });
     await tx.refreshToken.updateMany({ where: { adminId: admin.id, revokedAt: null }, data: { revokedAt: new Date() } });
   });
+  invalidateAdminCache(admin.id);
   await recordAudit({ adminId: admin.id, action: 'AUTH_PASSWORD_CHANGED', entityType: 'admin', entityId: admin.id, ip: ctx.ip });
 }
 
@@ -301,6 +304,7 @@ export async function resetPassword(recoveryToken: string, newPassword: string):
     });
     await tx.refreshToken.updateMany({ where: { adminId: payload.sub, revokedAt: null }, data: { revokedAt: new Date() } });
   });
+  invalidateAdminCache(payload.sub);
   await recordAudit({ adminId: payload.sub, action: 'AUTH_PASSWORD_RESET', entityType: 'admin', entityId: payload.sub });
 }
 
