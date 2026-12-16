@@ -82,6 +82,10 @@ beforeEach(() => {
     version: 1,
   } as never);
 
+  // applyPenaltiesForOccurrence() also bumps the rule's usage counter
+  // (increment-only, same lost-update reasoning as the occurrence write).
+  vi.spyOn(prisma.penaltyRule, 'update').mockImplementation((async () => ({ id: 'rule-1' })) as never);
+
   vi.spyOn(prisma.penalty, 'findMany').mockImplementation((async (args: { where: { occurrenceId: string } }) =>
     rows.filter((r) => r.occurrenceId === args.where.occurrenceId)) as never);
 

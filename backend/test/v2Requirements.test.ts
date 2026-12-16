@@ -167,10 +167,14 @@ describe('MembaPay v2 — Nullable member default amount & overdue SMS stop cond
     expect(dto.preferredLanguage).toBe('om');
 
     // Rejects duplicate phone number
-    findFirstSpy.mockResolvedValueOnce({ id: 'existing-member' } as never);
+    findFirstSpy.mockResolvedValueOnce({
+      id: 'existing-member',
+      memberNumber: 'MBR-0009',
+      fullName: 'Existing Member',
+    } as never);
     await expect(
       createMember({ fullName: 'Duplicate Phone', phoneNumber: '0911223344', defaultAmountMinor: null }, { adminId: 'admin-1' }),
-    ).rejects.toThrow('A member with this phone number already exists');
+    ).rejects.toThrow('This phone number is already used by Existing Member (MBR-0009)');
 
     createSpy.mockRestore();
     findUniqueSpy.mockRestore();
