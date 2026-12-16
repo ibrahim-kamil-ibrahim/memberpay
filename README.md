@@ -179,17 +179,31 @@ A database trigger guarantees a second admin can never be created.
 
 ### 5. Recording payments (Payments → Record Payment)
 
-- Pick the member, enter the amount (full, partial, or **advance**), method (CASH…), date and an optional note.
+- Pick the member, enter the amount (full, partial, or **advance**), method (CASH…) and an optional note.
+- **Allocation mode**: *Oldest first* (default — FIFO across open installments), *Select manually*
+  (tick the exact installments to cover), or *Hold as credit* (nothing applied — the whole amount
+  becomes member credit you can apply later).
+- Choosing **Other** method lets you type your own method name plus an optional transaction reference.
 - A **receipt number** is generated; money is stored in minor units so totals never drift.
-- **Payment History** — every payment with receipts; **Payment Calendar** — the month's due dates and overdue items.
-- Credits can be applied with `POST /api/v1/payments/apply-credit`.
+- After saving, the app shows the **server-computed payment type** (FULL/PARTIAL/ADVANCE/OVERPAYMENT)
+  and any credit created.
+- **Payment History** — every payment with type/reversed badges, filters (type, method, active/reversed),
+  a detail sheet showing how the money was allocated, and a **Reverse** action (reason required;
+  restores installments and refunds only credit still available).
+- **Member Detail → View Statement** — the member's running-balance ledger; the **Apply Credit**
+  button there pushes the credit balance onto open charges in one transaction.
 
 ### 6. Penalties (Payments → Penalty Management)
 
 - **Rules** (versioned — historical penalties keep their snapshot): `NONE`, `FIXED_DAILY`, `PROGRESSIVE_DAILY`, `CUSTOM_RULE`, `FIXED_ONE_TIME`.
 - Default rule: **days 1–5 = 10 ETB/day, day 6+ = 20 ETB/day**.
+- **＋ New Rule** (top-right, or tap any rule): full editor with per-method amounts, a **tier editor**
+  for `CUSTOM_RULE`, and a **Preview** that dry-runs the rule against the next 7 overdue days.
+- Lifecycle: **Activate/Deactivate** (confirm first), **Delete** — rules already in use are archived
+  instead, and **Restore** brings an archived rule back *disabled*. Usage counts are shown on each rule.
 - **Run scan** applies penalties now (the same thing the 06:15 job does nightly).
-- Add a **manual** penalty, **waive** part of it, or **cancel** it.
+- Add a **manual** penalty, **waive** part of it, or **cancel** it. Every background penalty charge
+  is written to the audit trail (`PENALTY_APPLIED`).
 
 ### 7. SMS Center (Dashboard → SMS Center)
 
@@ -201,6 +215,10 @@ A database trigger guarantees a second admin can never be created.
 ### 8. Reports (Dashboard/Settings → Reports)
 
 - Financial summary on screen, then export **PDF** or **Excel** (`GET /api/v1/reports/export/pdf|excel`).
+- Totals count **kept cash only**: reversed payments and legacy credit rows are excluded; refunds,
+  the credit-ledger breakdown (received/allocated/refunded) and a payment-type breakdown are shown separately.
+- Per-member **statement export**: Member Detail → View Statement → PDF/Excel
+  (`GET /api/v1/reports/statement/:memberId/export/pdf|excel`). Every export is audited (`REPORT_EXPORTED`).
 
 ### 9. Settings (bottom nav → Settings)
 
@@ -342,23 +360,76 @@ All attempts are logged with:
 | Method | Description |
 |--------|-------------|
 | `NONE` | No penalties |
-| `FIXED_DAILY` | Fixed daily penalty |
-| `PROGRESSIVE_DAILY` | Increasing daily penalty |
-| `CUSTOM_RULE` | Custom rule with params |
-| `FIXED_ONE_TIME` | One-time penalty |
+| `FIXED_DAILY` | Fixed daily penalty (`dailyAmountMinor`) |
+| `PROGRESSIVE_DAILY` | Increasing daily penalty (`stepAmountMinor` per day) |
+| `CUSTOM_RULE` | Tiered rules (`rules: [{fromDay, toDay\|null, amountMinor}]` — must start at day 1, contiguous, no overlap) |
+| `FIXED_ONE_TIME` | One-time penalty (`oneTimeAmountMinor`) |
 
 Default rule: Days 1–5 = 10 ETB/day, Day 6+ = 20 ETB/day.
+
+All amounts are **minor units (1/100 ETB) as strings** — the mobile app converts ETB → minor on input.
+
+**Rule lifecycle** (all audited): rules are created enabled or disabled, activated/deactivated at any time,
+and **archived** (soft delete) when they are already in use by penalties or schedule assignments.
+Unused rules are hard-deleted. A scheduled rule can be restored but comes back **disabled**.
+`usageCount` (increment-only, race-free) and `scheduleCount` show how much a rule is relied on.
+
+**Preview** (`POST /penalties/rules/preview`) dry-runs a rule — saved or unsaved — against a due date
+and returns the exact per-day amounts the scanner would charge.
+
+**Assignment**: `penaltyRuleId` on a schedule; missing/archived rules are rejected. Schedules without
+their own rule fall back to the default rule.
+
+## Payment Allocation, Credit & Reversal
+
+Payments are classified **server-side** (never trusted from the client):
+
+| Type | Meaning |
+|------|---------|
+| `FULL` | Covered one occurrence exactly |
+| `PARTIAL` | Did not fully cover the targeted installment(s) |
+| `ADVANCE` | Paid ahead with nothing due yet |
+| `OVERPAYMENT` | Paid more than due — the excess became member credit |
+| `CREDIT_APPLIED` | Legacy bookkeeping row — **not cash** |
+| `null` (LEGACY) | Pre-upgrade row whose class is unknown — real cash, stays in totals |
+
+- **Allocation modes** on `POST /payments`: `OLDEST` (default, FIFO across open installments),
+  `MANUAL` (explicit `occurrenceIds`, max 500), `CREDIT` (hold the whole amount as credit).
+  Every allocation records the principal/penalty split in `payment_allocations`.
+- **Credit ledger** (`credit_ledger`): append-only — `RECEIVED` (overpayment),
+  `ALLOCATED` (applied to charges), `REFUNDED` (returned on reversal). Balance = ΣRECEIVED − ΣALLOCATED − ΣREFUNDED.
+  `POST /payments/apply-credit` allocates the balance directly in one transaction and creates **no fake payment row** —
+  cash collected always equals real payments only.
+- **Reversal** (`POST /payments/:id/reverse`, reason required): undoes the payment's allocations
+  and refunds **only credit still available** (clamped at zero — credit already spent stays spent).
+  Idempotent; legacy payments that predate allocation tracking are rejected with `422` rather than guessing splits.
+- **Custom payment methods**: settings-managed names (`GET/PUT /settings/payment-methods`).
+  Choosing a custom method stores `method='OTHER'` + `methodCustom` (the enum is untouched).
+
+## Reports & Dashboard Cash Rules
+
+"Collected cash" is defined consistently everywhere (reports, dashboard, exports):
+`reversed_at IS NULL AND (type IS NULL OR type <> 'CREDIT_APPLIED')` — reversed payments and
+legacy credit rows are never income. Refunds are reported separately by reversal date, plus a
+credit-ledger breakdown (received / allocated / refunded / unallocated) and a payment-type breakdown.
+The dashboard adds due-today totals, month refunds, credit-as-liability, and a 30-day payment-method donut.
+Member statements export to PDF and Excel (`GET /reports/statement/:memberId/export/pdf|excel`).
 
 ## Database Schema (Key Tables)
 
 - `admins` — Single admin enforcement
 - `members` — Member profiles with normalized phones
-- `payment_schedules` — Rule definitions for recurring payments
+- `payment_schedules` — Rule definitions for recurring payments (incl. `penalty_rule_id`)
 - `schedule_occurrences` — Concrete due dates for members
 - `penalties` — Per-day penalty records with unique constraint
+- `penalty_rules` — Rule definitions with archive (`deleted_at`), `usage_count`, versioning
+- `payments` — Cash receipts with `type`, `method_custom`, `transaction_reference`, reversal fields
+- `payment_allocations` — Per-payment principal/penalty split against installments
+- `credit_ledger` — Append-only member credit movements (RECEIVED/ALLOCATED/REFUNDED)
 - `sms_logs` — Outbox and delivery status logs
 - `notification_jobs` — Background job queue
 - `settings` — JSON configuration (sms_provider, reminders, penalties, payments)
+- `audit_logs` — Append-only trail (auth, member, payment, penalty, report, settings events)
 
 ## API Endpoints
 
@@ -380,13 +451,13 @@ Base URL: `/api/v1`. Interactive Swagger docs: **`GET /api/docs`**.
 |---------|-----------|
 | Session | `GET /auth/me`, `POST /auth/logout`, `POST /auth/logout-all`, `POST /auth/change-password` |
 | Dashboard | `GET /dashboard` |
-| Members | `GET /members`, `POST /members`, `GET /members/search`, `GET /members/:id`, `PUT /members/:id`, `POST /members/:id/archive`, `POST /members/:id/restore`, `DELETE /members/:id`, `GET/POST /members/:id/summary` |
+| Members | `GET /members`, `POST /members`, `GET /members/search`, `GET /members/:id`, `PUT /members/:id`, `POST /members/:id/archive|restore`, `DELETE /members/:id`, `GET/POST /members/:id/summary`, `GET /members/duplicates`, `GET /members/:id/statement`, `GET /members/:id/sms` |
 | Schedules | `GET /schedules`, `POST /schedules`, `GET /schedules/:id`, `PUT /schedules/:id`, `POST /schedules/:id/pause|resume|cancel`, `GET /schedules/occurrences`, `POST /schedules/occurrences/:id/not-paid|extend` |
-| Payments | `GET /payments`, `GET /payments/member/:memberId`, `GET /payments/:id`, `POST /payments`, `POST /payments/apply-credit` |
-| Penalties | `GET /penalties`, `GET/POST /penalties/rules`, `PUT /penalties/rules/:id`, `POST /penalties/manual`, `POST /penalties/run-scan`, `POST /penalties/:id/waive|cancel` |
+| Payments | `GET /payments` (`?type=`/`?reversed=`), `GET /payments/member/:memberId`, `GET /payments/:id`, `POST /payments` (allocation modes), `POST /payments/apply-credit`, `POST /payments/:id/reverse` |
+| Penalties | `GET /penalties`, `GET/POST /penalties/rules`, `GET /penalties/rules/:id`, `PUT /penalties/rules/:id`, `DELETE /penalties/rules/:id`, `POST /penalties/rules/preview`, `POST /penalties/rules/:id/activate|deactivate|restore`, `POST /penalties/manual`, `POST /penalties/run-scan`, `POST /penalties/:id/waive|cancel` |
 | SMS | `GET /sms/logs`, `GET /sms/stats` (incl. `providerHealth`), `POST /sms/send`, `GET/PUT /sms/templates`, `POST /sms/templates/preview`, `POST /sms/test`, `POST /sms/test/trigger-overdue-scan` |
-| Reports | `GET /reports`, `GET /reports/export/pdf`, `GET /reports/export/excel` |
-| Settings | `GET /settings`, `GET/PUT /settings/sms-provider`, `GET/PUT /settings/reminders`, `PUT /settings/:key` |
+| Reports | `GET /reports`, `GET /reports/export/pdf|excel`, `GET /reports/statement/:memberId/export/pdf|excel` |
+| Settings | `GET /settings`, `GET/PUT /settings/sms-provider`, `GET/PUT /settings/reminders`, `GET/PUT /settings/payment-methods`, `PUT /settings/:key` |
 | Admin | `GET /admin/profile`, `PUT /admin/profile`, `GET /admin/audit-logs` |
 
 ## Environment Variables (from `.env.example`)
