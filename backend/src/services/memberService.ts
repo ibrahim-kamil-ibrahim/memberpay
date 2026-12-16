@@ -152,6 +152,31 @@ export async function getMember(id: string): Promise<MemberDto & { balance: Memb
   return toDto(member, balance) as MemberDto & { balance: MemberDto['balance'] };
 }
 
+/**
+ * A phone number may appear at most once across all members — in either the
+ * primary or the alternative slot. Checking both directions keeps duplicate
+ * members out no matter which field the number arrived through.
+ */
+async function assertPhoneAvailable(
+  gateway: string,
+  excludeMemberId: string | null,
+  field: 'phoneNumber' | 'alternativePhoneNumber',
+): Promise<void> {
+  const clash = await prisma.member.findFirst({
+    where: {
+      ...(excludeMemberId ? { id: { not: excludeMemberId } } : {}),
+      OR: [{ phoneNumber: gateway }, { alternativePhoneNumber: gateway }],
+    },
+    select: { id: true, memberNumber: true, fullName: true },
+  });
+  if (clash) {
+    throw errors.duplicate(
+      `This phone number is already used by ${clash.fullName} (${clash.memberNumber})`,
+      { field, existingMemberId: clash.id },
+    );
+  }
+}
+
 export interface CreateMemberInput {
   fullName: string;
   phoneNumber: string;
@@ -171,18 +196,13 @@ export async function createMember(
   const phone = normalisePhone(input.phoneNumber);
   if (!phone.ok) throw errors.validation(phone.reason, [{ field: 'phoneNumber', message: phone.reason }]);
 
-  const existingPhone = await prisma.member.findFirst({
-    where: { phoneNumber: phone.gateway },
-    select: { id: true },
-  });
-  if (existingPhone) {
-    throw errors.duplicate('A member with this phone number already exists', { field: 'phoneNumber' });
-  }
+  await assertPhoneAvailable(phone.gateway, null, 'phoneNumber');
 
   let alt: string | null = null;
   if (input.alternativePhoneNumber) {
     const altPhone = normalisePhone(input.alternativePhoneNumber);
     if (!altPhone.ok) throw errors.validation(altPhone.reason, [{ field: 'alternativePhoneNumber', message: altPhone.reason }]);
+    await assertPhoneAvailable(altPhone.gateway, null, 'alternativePhoneNumber');
     alt = altPhone.gateway;
   }
 
@@ -234,13 +254,7 @@ export async function updateMember(
   if (input.phoneNumber !== undefined) {
     const phone = normalisePhone(input.phoneNumber);
     if (!phone.ok) throw errors.validation(phone.reason, [{ field: 'phoneNumber', message: phone.reason }]);
-    const existingPhone = await prisma.member.findFirst({
-      where: { phoneNumber: phone.gateway, id: { not: id } },
-      select: { id: true },
-    });
-    if (existingPhone) {
-      throw errors.duplicate('A member with this phone number already exists', { field: 'phoneNumber' });
-    }
+    await assertPhoneAvailable(phone.gateway, id, 'phoneNumber');
     data.phoneNumber = phone.gateway;
   }
   if (input.alternativePhoneNumber !== undefined) {
@@ -249,6 +263,7 @@ export async function updateMember(
     } else {
       const phone = normalisePhone(input.alternativePhoneNumber);
       if (!phone.ok) throw errors.validation(phone.reason, [{ field: 'alternativePhoneNumber', message: phone.reason }]);
+      await assertPhoneAvailable(phone.gateway, id, 'alternativePhoneNumber');
       data.alternativePhoneNumber = phone.gateway;
     }
   }
@@ -419,6 +434,7 @@ export async function searchMembers(term: string, limit = 20): Promise<MemberDto
         { fullName: { contains: term, mode: 'insensitive' } },
         { memberNumber: { contains: term, mode: 'insensitive' } },
         { phoneNumber: { contains: term.replace(/\D/g, '') || term } },
+        { alternativePhoneNumber: { contains: term.replace(/\D/g, '') || term } },
       ],
     },
     take: limit,
@@ -426,6 +442,46 @@ export async function searchMembers(term: string, limit = 20): Promise<MemberDto
   });
   const balances = await getMemberBalances(members.map((m) => m.id));
   return members.map((m) => toDto(m, balances.get(m.id)));
+}
+
+export interface PhoneDuplicateGroup {
+  phoneNumber: string;
+  members: Array<{ id: string; memberNumber: string; fullName: string; status: MemberStatus; slot: 'primary' | 'alternative' }>;
+}
+
+/**
+ * Detects phone numbers claimed by more than one member (primary or
+ * alternative slot). Read-only — used by the duplicates screen so the admin
+ * can merge/clean data; enforcement happens on create/update.
+ */
+export async function findDuplicatePhones(): Promise<PhoneDuplicateGroup[]> {
+  const members = await prisma.member.findMany({
+    select: { id: true, memberNumber: true, fullName: true, status: true, phoneNumber: true, alternativePhoneNumber: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  const byPhone = new Map<string, PhoneDuplicateGroup['members']>();
+  const push = (phone: string | null, m: (typeof members)[number], slot: 'primary' | 'alternative') => {
+    if (!phone) return;
+    const list = byPhone.get(phone) ?? [];
+    if (!list.some((x) => x.id === m.id)) {
+      list.push({ id: m.id, memberNumber: m.memberNumber, fullName: m.fullName, status: m.status, slot });
+    }
+    byPhone.set(phone, list);
+  };
+  for (const m of members) {
+    push(m.phoneNumber, m, 'primary');
+    push(m.alternativePhoneNumber, m, 'alternative');
+  }
+  return [...byPhone.entries()]
+    .filter(([, list]) => list.length > 1)
+    .map(([phoneNumber, list]) => ({ phoneNumber, members: list }))
+    .sort((a, b) => a.phoneNumber.localeCompare(b.phoneNumber));
+}
+
+/** Light existence check for nested resources (SMS history, statement). */
+export async function memberExists(id: string): Promise<boolean> {
+  const row = await prisma.member.findUnique({ where: { id }, select: { id: true } });
+  return row !== null;
 }
 
 export { toDto as memberToDto };

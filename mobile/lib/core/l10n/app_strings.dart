@@ -119,4 +119,117 @@ class AppStrings {
   String get editSchedule => isOm ? 'Sagantaa Gulaali' : 'Edit Schedule';
   String get nextDueDate => isOm ? 'Guyyaa Kaffaltii Itti Aanu (YYYY-MM-DD)' : 'Next Due Date (YYYY-MM-DD)';
   String get gracePeriodDays => isOm ? 'Yeroo Eegumsaa (guyyoota)' : 'Grace Period (days)';
+
+  // ---- Phase 10 — penalty rules ----------------------------------------
+  String get penaltyRules => isOm ? 'Xaphameewwan Adabbii' : 'Penalty Rules';
+  String get newRule => isOm ? 'Xaphamee Haaraa' : 'New Rule';
+  String get editRule => isOm ? 'Xaphamee Gulaali' : 'Edit Rule';
+  String get ruleName => isOm ? 'Xaphamee Maqaa' : 'Rule Name';
+  String get ruleMethod => isOm ? 'Kan Adabbii' : 'Penalty Method';
+  String get dailyAmount => isOm ? 'Hanga Guyyaa (ETB)' : 'Daily Amount (ETB)';
+  String get stepAmount => isOm ? 'Hanga Tarkaanfii (ETB)' : 'Step Amount (ETB)';
+  String get oneTimeAmount => isOm ? 'Hanga Walqabamee (ETB)' : 'One-time Amount (ETB)';
+  String get tiers => isOm ? 'Sadarkooda' : 'Tiers';
+  String get addTier => isOm ? 'Sadarkoo Dabali' : 'Add Tier';
+  String get fromDay => isOm ? 'Guyyaa Itoofaa' : 'From day';
+  String get toDay => isOm ? 'Guyyaa Dhiifaa' : 'To day';
+  String get openEndedTier => isOm ? 'Irra kaa’ee (31+' : 'Open-ended (31+';
+  String get preview => isOm ? 'Ibssi' : 'Preview';
+  String get previewResult => isOm ? 'Bu’urii Ibssaa' : 'Preview Result';
+  String get activateRule => isOm ? 'Kakaasi' : 'Activate';
+  String get deactivateRule => isOm ? 'Dhiisi' : 'Deactivate';
+  String get restoreRule => isOm ? 'Dhiheessi' : 'Restore';
+  String get archived => isOm ? 'Kan Dabbee' : 'Archived';
+  String get enabled => isOm ? 'Kan Hojii' : 'Enabled';
+  String get disabled => isOm ? 'Kan Dhadhabee' : 'Disabled';
+  String get timesUsed => isOm ? 'Lakkoofsa Amma Itti Fayyadamame' : 'Times used';
+  String get assignedSchedules => isOm ? 'Sagantaawwan Adabbii' : 'Assigned schedules';
+  String get deleteRule => isOm ? 'Xaphamee Haqi' : 'Delete Rule';
+  String get deleteRuleConfirm => isOm
+      ? 'Xaphamee kana haquu barbaaddaa? Kan adeemi fayyadamame dha jechuun kan qabamee dha.'
+      : 'Delete this rule? Rules already used by penalties or schedules are archived instead.';
+  String get activateRuleConfirm => isOm
+      ? 'Xaphamee kana kakaasuun sagantaan hundi adabbii isaa fayyadamuudha.'
+      : 'Activating makes every schedule without its own rule use this one.';
+  String get noRulesFound => isOm ? 'Xaphameen adabbii hin jiru.' : 'No penalty rules yet.';
+  String get ruleSaved => isOm ? 'Xaphameen olkaa’ameera' : 'Rule saved';
+
+  // ---- Phase 10 — allocation, credit & reversal -------------------------
+  String get allocationMode => isOm ? 'Kuusaa Hantoomii' : 'Allocation Mode';
+  String get oldestFirst => isOm ? 'Duraan Ziroomaa' : 'Oldest first';
+  String get selectManually => isOm ? 'Maamilaa Filadhu' : 'Select manually';
+  String get holdAsCredit => isOm ? 'Kaabaa Keessatti Qabbi' : 'Hold as credit';
+  String get selectInstallments => isOm ? 'Mudda Filadhu' : 'Select installments';
+  String get paymentType => isOm ? 'Guddii Kaffaltii' : 'Payment type';
+  String get reversePayment => isOm ? 'Kaffaltii Dhiisi' : 'Reverse Payment';
+  String get reversalReason => isOm ? 'Murtii Dhiifsaa' : 'Reversal reason';
+  String get reversed => isOm ? 'Dhiifame' : 'Reversed';
+  String get reverseWarning => isOm
+      ? 'Dhiifsuun muddaaf kennaman karaatti deebisa; kaabaa hin jiru irratti qabamee qabni qabatti galchisa. Guyyaa darbee kaabaan yeroo kanaa murteessamee jira.'
+      : 'Reversing restores the installments it covered and refunds only credit still available. Credit already spent stays spent.';
+  String get transactionReference => isOm ? 'Vuunaa Injifannaa' : 'Transaction Reference';
+  String get customMethodName => isOm ? 'Maqaa Kaffaltii Mammee' : 'Custom method name';
+  String get otherMethodHint => isOm ? 'Maqaa kaffaltii mataa keessanii galchi' : 'Enter your own payment method name';
+  String get applyCredit => isOm ? 'Kaabaa Fayyadami' : 'Apply Credit';
+  String get creditBalance => isOm ? 'Haasabii Kaabaa' : 'Credit Balance';
+  String get creditApplied => isOm ? 'Kaabaa Kaffaltii Irratti Fayyadamame' : 'Credit applied to charges';
+  String get noCreditToApply => isOm ? 'Kaabaa hafe hin jiru' : 'No credit available';
+  String get openCharges => isOm ? 'Mudda Bannee' : 'Open charges';
+  String get appliedToInstallments => isOm ? 'Muddaaf kenname' : 'Applied to installments';
+  String get stayedAsCredit => isOm ? 'Kaabaa Keessatti Hafe' : 'Stayed as credit';
+
+  // ---- Phase 10 — statement & duplicates --------------------------------
+  String get memberStatement => isOm ? 'Gabaasa Miseensaa' : 'Member Statement';
+  String get viewStatement => isOm ? 'Gabaasa Ilaali' : 'View Statement';
+  String get openingBalance => isOm ? 'Balloonni Jalqabaa' : 'Opening balance';
+  String get closingBalance => isOm ? 'Balloonni Cinaa' : 'Closing balance';
+  String get runningBalance => isOm ? 'Haasabii Sochii' : 'Running balance';
+  String get statementEntries => isOm ? 'Galiinsa Gabaasaa' : 'Statement entries';
+  String get paymentReceived => isOm ? 'Kaffaltii Dhufe' : 'Payment received';
+  String get installmentDue => isOm ? 'Mudda Kaffalamu Qaba' : 'Installment due';
+  String get creditReceived => isOm ? 'Kaabaa Dhufe' : 'Credit received';
+  String get creditRefunded => isOm ? 'Kaabaa Deebifame' : 'Credit refunded';
+  String get paymentReversedEntry => isOm ? 'Kaffaltii Dhiifame' : 'Payment reversed';
+  String get penaltyCharged => isOm ? 'Adabbii Kan Karaa' : 'Penalty charged';
+  String get penaltyWaived => isOm ? 'Adabbii Haqame' : 'Penalty waived';
+  String get duplicatePhones => isOm ? 'Bilbiliwwan Walqunnamu' : 'Duplicate phone numbers';
+  String get noDuplicates => isOm ? 'Bilbiliin walqunnamu hin jiru' : 'No duplicate phone numbers';
+  String get smsHistory => isOm ? 'Seenaa SMS' : 'SMS History';
+  String get refresh => isOm ? 'Hirreeffataa' : 'Refresh';
+  String get filterAll => isOm ? 'Hunda' : 'All';
+  String get saveRule => isOm ? 'Xaphamee Olkaa’i' : 'Save Rule';
+  String get previewHint => isOm
+      ? 'Guyyaa darbee 7 amma ibsi — adabbii kun kenna qabu ibsi.'
+      : 'Preview the next 7 overdue days — what this rule would charge.';
+  String get frequency => isOm ? 'Yeroo Adabbii' : 'Frequency';
+  String get frequencyDaily => isOm ? 'Guyyaa' : 'Daily';
+  String get frequencyWeekly => isOm ? 'Torban' : 'Weekly';
+  String get frequencyOnce => isOm ? 'Yeroo Tokko' : 'Once';
+  String get notes => isOm ? 'Yaadannoo' : 'Notes';
+  String get maxPenalty => isOm ? 'Adabbii Ibsaa (ETB)' : 'Max penalty (ETB)';
+  String get methodFixedDaily => isOm ? 'Guyyaa Waliigalaa' : 'Fixed daily';
+  String get methodProgressive => isOm ? 'Olchinaan Guyyaa' : 'Progressive daily';
+  String get methodCustom => isOm ? 'Sadarkoo Mammee' : 'Custom tiers';
+  String get methodOneTime => isOm ? 'Yeroo Tokko' : 'One time';
+  String get methodNone => isOm ? 'Adabbii Hin Jiru' : 'No penalty';
+  String get defaultRule => isOm ? 'Durtii' : 'Default';
+  String get amountETB => isOm ? 'Hanga (ETB)' : 'Amount (ETB)';
+
+  // ---- Phase 10 — record payment extras ---------------------------------
+  String get paymentRecorded => isOm ? 'Kaffaltii galmeessameera' : 'Payment recorded';
+  String get receiptLabel => isOm ? 'Rakii' : 'Receipt';
+  String get creditAdded => isOm ? 'Kaabaa dabalame' : 'Credit added';
+  String get selectAllocation => isOm ? 'Kuusaa Hantoomii Filadhu' : 'Choose Allocation';
+  String get creditModeHint => isOm
+      ? 'Hanga kana kaabaatti haa turu; muddaa banaan irratti hin kennin.'
+      : 'Hold the full amount as member credit — nothing applied to installments.';
+
+  // ---- Phase 10 — schedule amount selection ------------------------------
+  String get selectSchedule => isOm ? 'Sagantaa Filadhu' : 'Select Schedule';
+  String get fromSchedule => isOm ? 'Hanga Ka Sagantaa' : 'Amount from Schedule';
+  String get dueAmount => isOm ? 'Hanga Qabduu' : 'Due Amount';
+  String get addMore => isOm ? 'Sagantaa Dabali' : 'Add More';
+  String get removeSchedule => isOm ? 'Sagantaa Haqi' : 'Remove Schedule';
+  String get schedulePaymentSummary => isOm ? 'Xaqqii Kaffaltii Sagantaawwan' : 'Schedule Payment Summary';
+  String get totalAmount => isOm ? 'Hanga Waliigalaa' : 'Total Amount';
 }

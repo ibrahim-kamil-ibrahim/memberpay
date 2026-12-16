@@ -390,6 +390,14 @@ class _MemberDetailScreenState extends State<MemberDetailScreen> {
                                 label: Text(s.schedules),
                               ),
                               OutlinedButton.icon(
+                                onPressed: () async {
+                                  await context.push('/members/${widget.memberId}/statement');
+                                  _load(); // credit may have changed after Apply Credit
+                                },
+                                icon: const Icon(Icons.stacked_line_chart_outlined, size: 18),
+                                label: Text(s.viewStatement),
+                              ),
+                              OutlinedButton.icon(
                                 onPressed: () => context.push('/sms'),
                                 icon: const Icon(Icons.sms_outlined, size: 18),
                                 label: Text(s.sendSms),

@@ -21,6 +21,7 @@ export async function getDashboard(): Promise<Record<string, unknown>> {
     recentSms,
     collectionData,
     monthlyData,
+    methodData,
     penaltyStats,
   ] = await Promise.all([
     getFinancialTotals(),
@@ -29,6 +30,7 @@ export async function getDashboard(): Promise<Record<string, unknown>> {
     getOccurrencesDue(todayDate, in7),
     getOverdueOccurrences(todayDate),
     prisma.payment.findMany({
+      where: { reversedAt: null, OR: [{ type: null }, { type: { not: 'CREDIT_APPLIED' } }] },
       orderBy: { createdAt: 'desc' },
       take: 8,
       include: { member: { select: { fullName: true, memberNumber: true } } },
@@ -40,6 +42,7 @@ export async function getDashboard(): Promise<Record<string, unknown>> {
     }),
     collectionSeries(),
     monthlySeries(),
+    methodSeries(),
     prisma.penalty.aggregate({
       _sum: { amountMinor: true, waivedMinor: true },
       _count: true,
@@ -64,12 +67,16 @@ export async function getDashboard(): Promise<Record<string, unknown>> {
       receivedPayments: totals.receivedPayments.toString(),
       outstandingPayments: totals.outstandingPayments.toString(),
       overduePayments: totals.overduePayments.toString(),
+      dueTodayPayments: totals.dueTodayPayments.toString(),
       totalPenalties: totals.totalPenalties.toString(),
       penaltiesWaived: totals.penaltiesWaived.toString(),
       penaltyOutstanding: totals.penaltyOutstanding.toString(),
       todayPayments: totals.todayPayments.toString(),
       monthPayments: totals.monthPayments.toString(),
+      monthRefunds: totals.monthRefunds.toString(),
       creditBalance: totals.creditBalance.toString(),
+      /** Alias: member credit is money we owe back — a liability, not income. */
+      creditLiability: totals.creditBalance.toString(),
       // Unpaid penalties are deliberately NOT counted as collected income.
       collectedIncome: totals.receivedPayments.toString(),
     },
@@ -95,6 +102,7 @@ export async function getDashboard(): Promise<Record<string, unknown>> {
     charts: {
       collection: collectionData,
       monthly: monthlyData,
+      methods: methodData,
     },
     sms: await getSmsStats(addDays(today, -30), today),
   };
@@ -128,7 +136,7 @@ async function getOverdueOccurrences(todayDate: Date) {
   });
 }
 
-/** Daily collection for the last 30 days (bar chart). */
+/** Daily collection for the last 30 days (bar chart) — kept cash only. */
 async function collectionSeries(): Promise<Array<{ date: CalendarDate; totalMinor: string }>> {
   const today = todayIn();
   const from = addDays(today, -29);
@@ -136,6 +144,8 @@ async function collectionSeries(): Promise<Array<{ date: CalendarDate; totalMino
     SELECT payment_date AS day, COALESCE(SUM(amount_minor), 0)::bigint AS total
     FROM payments
     WHERE payment_date >= ${new Date(`${from}T00:00:00.000Z`)}
+      AND reversed_at IS NULL
+      AND (type IS NULL OR type <> 'CREDIT_APPLIED')
     GROUP BY payment_date
     ORDER BY payment_date ASC`;
 
@@ -150,7 +160,7 @@ async function collectionSeries(): Promise<Array<{ date: CalendarDate; totalMino
   return out;
 }
 
-/** Monthly collection for the last 12 months (line/area chart). */
+/** Monthly collection for the last 12 months (line/area chart) — kept cash only. */
 async function monthlySeries(): Promise<Array<{ month: string; totalMinor: string; count: number }>> {
   const today = todayIn();
   const rows = await prisma.$queryRaw<Array<{ month: string; total: bigint; count: bigint }>>`
@@ -159,6 +169,8 @@ async function monthlySeries(): Promise<Array<{ month: string; totalMinor: strin
            COUNT(*)::bigint AS count
     FROM payments
     WHERE payment_date >= ${new Date(`${startOfMonth(addMonthsSafe(today, -11))}T00:00:00.000Z`)}
+      AND reversed_at IS NULL
+      AND (type IS NULL OR type <> 'CREDIT_APPLIED')
     GROUP BY 1
     ORDER BY 1 ASC`;
 
@@ -172,6 +184,21 @@ async function monthlySeries(): Promise<Array<{ month: string; totalMinor: strin
     out.push({ month, totalMinor: (entry?.total ?? 0n).toString(), count: entry?.count ?? 0 });
   }
   return out;
+}
+
+/** Cash collection by payment method for the last 30 days (donut chart). */
+async function methodSeries(): Promise<Array<{ method: string; totalMinor: string; count: number }>> {
+  const today = todayIn();
+  const from = addDays(today, -29);
+  const rows = await prisma.$queryRaw<Array<{ method: string; total: bigint; count: bigint }>>`
+    SELECT method::text AS method, COALESCE(SUM(amount_minor), 0)::bigint AS total, COUNT(*)::bigint AS count
+    FROM payments
+    WHERE payment_date >= ${new Date(`${from}T00:00:00.000Z`)}
+      AND reversed_at IS NULL
+      AND (type IS NULL OR type <> 'CREDIT_APPLIED')
+    GROUP BY method
+    ORDER BY total DESC`;
+  return rows.map((r) => ({ method: r.method, totalMinor: r.total.toString(), count: Number(r.count) }));
 }
 
 function addMonthsSafe(cd: CalendarDate, months: number): CalendarDate {

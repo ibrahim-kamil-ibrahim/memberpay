@@ -216,14 +216,20 @@ export async function getScheduleBalance(scheduleId: string, tx?: Tx): Promise<S
 
 export interface Totals {
   expectedPayments: bigint;
+  /** Cash actually kept: excludes reversed payments and legacy CREDIT_APPLIED rows. */
   receivedPayments: bigint;
   outstandingPayments: bigint;
   overduePayments: bigint;
+  /** Outstanding (principal + penalties) falling due today, Addis time. */
+  dueTodayPayments: bigint;
   totalPenalties: bigint;
   penaltiesWaived: bigint;
   penaltyOutstanding: bigint;
   todayPayments: bigint;
   monthPayments: bigint;
+  /** Payments reversed this month (returned to members) — not income. */
+  monthRefunds: bigint;
+  /** Member credit held — a liability, never counted as collected income. */
   creditBalance: bigint;
 }
 
@@ -235,27 +241,38 @@ export async function getFinancialTotals(tx?: Tx): Promise<Totals> {
       received_payments: bigint;
       outstanding_payments: bigint;
       overdue_payments: bigint;
+      due_today_payments: bigint;
       total_penalties: bigint;
       penalties_waived: bigint;
       penalty_outstanding: bigint;
       today_payments: bigint;
       month_payments: bigint;
+      month_refunds: bigint;
       credit_balance: bigint;
     }>
   >`
     SELECT
       COALESCE((SELECT SUM(amount_minor) FROM schedule_occurrences WHERE status IN ('OPEN','PARTIALLY_PAID')), 0)::bigint AS expected_payments,
-      COALESCE((SELECT SUM(amount_minor) FROM payments), 0)::bigint AS received_payments,
+      COALESCE((SELECT SUM(amount_minor) FROM payments
+                WHERE reversed_at IS NULL AND (type IS NULL OR type <> 'CREDIT_APPLIED')), 0)::bigint AS received_payments,
       COALESCE((SELECT SUM(GREATEST(amount_minor - (paid_minor - penalty_paid_minor), 0)) FROM schedule_occurrences WHERE status IN ('OPEN','PARTIALLY_PAID')), 0)::bigint AS outstanding_payments,
       COALESCE((SELECT SUM(GREATEST(amount_minor - (paid_minor - penalty_paid_minor), 0)) FROM schedule_occurrences
                 WHERE status IN ('OPEN','PARTIALLY_PAID') AND due_date < (now() AT TIME ZONE 'Africa/Addis_Ababa')::date), 0)::bigint AS overdue_payments,
+      COALESCE((SELECT SUM(GREATEST(amount_minor - (paid_minor - penalty_paid_minor), 0)
+                          + GREATEST(penalty_minor - waived_minor - penalty_paid_minor, 0)) FROM schedule_occurrences
+                WHERE status IN ('OPEN','PARTIALLY_PAID') AND due_date = (now() AT TIME ZONE 'Africa/Addis_Ababa')::date), 0)::bigint AS due_today_payments,
       COALESCE((SELECT SUM(amount_minor) FROM penalties WHERE status <> 'CANCELLED'), 0)::bigint AS total_penalties,
       COALESCE((SELECT SUM(waived_minor) FROM penalties WHERE status <> 'CANCELLED'), 0)::bigint AS penalties_waived,
       COALESCE((SELECT SUM(GREATEST(penalty_minor - waived_minor - penalty_paid_minor, 0)) FROM schedule_occurrences), 0)::bigint AS penalty_outstanding,
-      COALESCE((SELECT SUM(amount_minor) FROM payments WHERE payment_date = (now() AT TIME ZONE 'Africa/Addis_Ababa')::date), 0)::bigint AS today_payments,
+      COALESCE((SELECT SUM(amount_minor) FROM payments
+                WHERE payment_date = (now() AT TIME ZONE 'Africa/Addis_Ababa')::date
+                  AND reversed_at IS NULL AND (type IS NULL OR type <> 'CREDIT_APPLIED')), 0)::bigint AS today_payments,
       COALESCE((SELECT SUM(amount_minor) FROM payments
                 WHERE payment_date >= date_trunc('month', (now() AT TIME ZONE 'Africa/Addis_Ababa')::date)::date
-                  AND payment_date <= (now() AT TIME ZONE 'Africa/Addis_Ababa')::date), 0)::bigint AS month_payments,
+                  AND payment_date <= (now() AT TIME ZONE 'Africa/Addis_Ababa')::date
+                  AND reversed_at IS NULL AND (type IS NULL OR type <> 'CREDIT_APPLIED')), 0)::bigint AS month_payments,
+      COALESCE((SELECT SUM(amount_minor) FROM payments
+                WHERE reversed_at >= date_trunc('month', (now() AT TIME ZONE 'Africa/Addis_Ababa')::date)::date), 0)::bigint AS month_refunds,
       COALESCE((SELECT SUM(credit_minor) FROM members), 0)::bigint AS credit_balance
   `;
   const r = rows[0];
@@ -264,11 +281,13 @@ export async function getFinancialTotals(tx?: Tx): Promise<Totals> {
     receivedPayments: r?.received_payments ?? 0n,
     outstandingPayments: r?.outstanding_payments ?? 0n,
     overduePayments: r?.overdue_payments ?? 0n,
+    dueTodayPayments: r?.due_today_payments ?? 0n,
     totalPenalties: r?.total_penalties ?? 0n,
     penaltiesWaived: r?.penalties_waived ?? 0n,
     penaltyOutstanding: r?.penalty_outstanding ?? 0n,
     todayPayments: r?.today_payments ?? 0n,
     monthPayments: r?.month_payments ?? 0n,
+    monthRefunds: r?.month_refunds ?? 0n,
     creditBalance: r?.credit_balance ?? 0n,
   };
 }

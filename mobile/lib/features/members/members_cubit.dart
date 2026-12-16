@@ -38,6 +38,40 @@ class MembersRepository {
     }
   }
 
+  /// Chronological running-balance ledger for the member.
+  Future<Map<String, dynamic>> getMemberStatement(String id, {String? from, String? to}) async {
+    try {
+      final res = await api.dio.get('/members/$id/statement', queryParameters: {
+        'from': ?from,
+        'to': ?to,
+      });
+      return Map<String, dynamic>.from(res.data['data'] as Map);
+    } catch (e) {
+      throw api.parseError(e);
+    }
+  }
+
+  /// SMS history for one member (paginated by the backend).
+  Future<Map<String, dynamic>> listMemberSms(String id, {int page = 1, int pageSize = 50}) async {
+    try {
+      final res = await api.dio.get('/members/$id/sms', queryParameters: {'page': page, 'pageSize': pageSize});
+      return Map<String, dynamic>.from(res.data['data'] as Map);
+    } catch (e) {
+      throw api.parseError(e);
+    }
+  }
+
+  /// Phone numbers claimed by more than one member.
+  Future<List<Map<String, dynamic>>> listDuplicatePhones() async {
+    try {
+      final res = await api.dio.get('/members/duplicates');
+      final items = res.data['data'] as List? ?? [];
+      return items.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    } catch (e) {
+      throw api.parseError(e);
+    }
+  }
+
   Future<Map<String, dynamic>> createMember(Map<String, dynamic> payload) async {
     try {
       final res = await api.dio.post('/members', data: payload);

@@ -13,6 +13,8 @@ import '../../features/payments/payment_calendar_screen.dart';
 import '../../features/payments/payment_history_screen.dart';
 import '../../features/payments/payments_hub_screen.dart';
 import '../../features/payments/penalty_management_screen.dart';
+import '../../features/payments/penalty_rule_editor_screen.dart';
+import '../../features/payments/member_statement_screen.dart';
 import '../../features/payments/record_payment_screen.dart';
 import '../../features/payments/schedules_screen.dart';
 import '../../features/reports/reports_screen.dart';
@@ -102,6 +104,14 @@ GoRouter createAppRouter(AuthCubit authCubit) {
       ),
       GoRoute(path: '/payments/history', builder: (_, _) => const PaymentHistoryScreen()),
       GoRoute(path: '/payments/penalties', builder: (_, _) => const PenaltyManagementScreen()),
+      GoRoute(
+        path: '/payments/rules',
+        builder: (_, state) => PenaltyRuleEditorScreen(ruleId: state.uri.queryParameters['ruleId']),
+      ),
+      GoRoute(
+        path: '/members/:id/statement',
+        builder: (_, state) => MemberStatementScreen(memberId: state.pathParameters['id']!),
+      ),
       GoRoute(path: '/sms', builder: (_, _) => const SmsCenterScreen()),
       GoRoute(path: '/sms/templates', builder: (_, _) => const SmsTemplatesScreen()),
       GoRoute(path: '/reports', builder: (_, _) => const ReportsScreen()),

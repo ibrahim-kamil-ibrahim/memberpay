@@ -52,7 +52,26 @@ enum PaymentMethod {
   CASH
   BANK_TRANSFER
   MOBILE_MONEY
-  OTHER
+  OTHER // custom method name stored in methodCustom (settings-managed)
+}
+
+// How the payment amount was classified at recording time.
+// NULL only on legacy rows (pre-upgrade) whose class is unknown.
+enum PaymentType {
+  FULL // covered one occurrence exactly
+  PARTIAL // did not fully cover the targeted occurrence(s)
+  ADVANCE // intentionally paid ahead with nothing due yet
+  OVERPAYMENT // paid more than due — excess became member credit
+  CREDIT_APPLIED // legacy marker: credit balance applied to charges (NOT cash)
+}
+
+// Append-only member credit ledger. Balance = sum(RECEIVED) - sum(ALLOCATED)
+// - sum(REFUNDED). Rows are never updated or deleted — corrections are new
+// compensating rows, so every movement stays auditable.
+enum CreditMovementType {
+  RECEIVED // overpayment credit received from a real payment
+  ALLOCATED // credit consumed to settle occurrence charges
+  REFUNDED // credit returned to the member (payment reversal)
 }
 
 enum PenaltyMethod {
@@ -83,6 +102,7 @@ enum SmsType {
   PENALTY
   BALANCE_UPDATE
   PAYMENT_CONFIRMATION
+  ADVANCE_CONFIRMATION // advance/overpayment credit received
   SCHEDULE_CHANGE
   MANUAL
 }
@@ -139,6 +159,7 @@ model Admin {
   auditLogs     AuditLog[]
   receipts      PaymentReceipt[]
   payments      Payment[]
+  reversedPayments Payment[] @relation("PaymentReversal")
 
   @@map("admins")
 }
@@ -168,6 +189,7 @@ model Member {
   penalties   Penalty[]
   smsLogs     SmsLog[]
   occurrences ScheduleOccurrence[]
+  creditLedger CreditLedger[]
 
   @@index([status])
   @@index([fullName])
@@ -198,6 +220,8 @@ model PaymentSchedule {
   cancelledAt      DateTime?      @map("cancelled_at")
   cancelReason     String?        @map("cancel_reason")
   notes            String?        @map("notes")
+  penaltyRuleId    String?        @db.Uuid @map("penalty_rule_id") // per-schedule override; NULL = global rule
+  penaltyRule      PenaltyRule?   @relation(fields: [penaltyRuleId], references: [id], onDelete: SetNull)
   createdAt        DateTime       @default(now()) @map("created_at")
   updatedAt        DateTime       @updatedAt @map("updated_at")
 
@@ -208,6 +232,7 @@ model PaymentSchedule {
   @@index([memberId, status])
   @@index([status, dueDate])
   @@index([status, nextDueDate])
+  @@index([penaltyRuleId])
   @@map("payment_schedules")
 }
 
@@ -242,6 +267,8 @@ model ScheduleOccurrence {
 
   payments   Payment[]
   penalties  Penalty[]
+  allocations PaymentAllocation[]
+  creditLedger CreditLedger[]
 
   @@unique([scheduleId, dueDate])
   @@unique([scheduleId, sequence])
@@ -265,20 +292,78 @@ model Payment {
   amountMinor    BigInt           @map("amount_minor")
   paymentDate    DateTime         @db.Date @map("payment_date")
   method         PaymentMethod    @default(CASH) @map("method")
+  methodCustom   String?          @map("method_custom") // display name when method = OTHER
+  transactionReference String?    @map("transaction_reference") // bank/mobile-money reference
+  type           PaymentType?     @map("type") // NULL = legacy row with unknown classification
   receiptNumber  String?          @unique @map("receipt_number")
   notes          String?          @map("notes")
   recordedById   String?          @db.Uuid @map("recorded_by_id")
   recordedBy     Admin?           @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+  reversedAt     DateTime?        @map("reversed_at") // set = payment reversed (row never deleted)
+  reversalReason String?          @map("reversal_reason")
+  reversedById   String?          @db.Uuid @map("reversed_by_id")
+  reversedBy     Admin?           @relation("PaymentReversal", fields: [reversedById], references: [id], onDelete: SetNull)
   idempotencyKey String?          @unique @map("idempotency_key")
   createdAt      DateTime         @default(now()) @map("created_at")
   updatedAt      DateTime         @updatedAt @map("updated_at")
 
-  receipt PaymentReceipt?
+  receipt    PaymentReceipt?
+  allocations PaymentAllocation[]
+  creditLedger CreditLedger[]
 
   @@index([memberId, paymentDate])
   @@index([scheduleId])
   @@index([createdAt])
   @@map("payments")
+}
+
+// ---------------------------------------------------------------------------
+// 4b. payment_allocations — how a payment was split across occurrences.
+// One row per (payment, occurrence); active rows have reversedAt NULL.
+// The unique pair prevents the same payment from being applied twice.
+// ---------------------------------------------------------------------------
+
+model PaymentAllocation {
+  id           String            @id @default(uuid()) @db.Uuid @map("id")
+  paymentId    String            @db.Uuid @map("payment_id")
+  payment      Payment           @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  occurrenceId String            @db.Uuid @map("occurrence_id")
+  occurrence   ScheduleOccurrence @relation(fields: [occurrenceId], references: [id], onDelete: Cascade)
+  amountMinor  BigInt            @map("amount_minor") // principal + penalty applied to this occurrence
+  principalMinor BigInt          @map("principal_minor") // exact split kept so reversal undoes precisely
+  penaltyMinor BigInt            @map("penalty_minor")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  reversedAt   DateTime?         @map("reversed_at") // set when the parent payment is reversed
+
+  @@unique([paymentId, occurrenceId])
+  @@index([occurrenceId])
+  @@index([paymentId])
+  @@map("payment_allocations")
+}
+
+// ---------------------------------------------------------------------------
+// 4c. credit_ledger — append-only record of every member credit movement.
+// Member.creditMinor is the cached balance; this table is the audit trail.
+// ---------------------------------------------------------------------------
+
+model CreditLedger {
+  id                String             @id @default(uuid()) @db.Uuid @map("id")
+  memberId          String             @db.Uuid @map("member_id")
+  member            Member             @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  type              CreditMovementType @map("type")
+  amountMinor       BigInt             @map("amount_minor") // always > 0; direction comes from type
+  balanceAfterMinor BigInt             @map("balance_after_minor") // member balance right after this row
+  paymentId         String?            @db.Uuid @map("payment_id") // source payment (RECEIVED / REFUNDED)
+  payment           Payment?           @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  occurrenceId      String?            @db.Uuid @map("occurrence_id") // target (ALLOCATED)
+  occurrence        ScheduleOccurrence? @relation(fields: [occurrenceId], references: [id], onDelete: SetNull)
+  note              String?            @map("note")
+  createdById       String?            @db.Uuid @map("created_by_id")
+  createdAt         DateTime           @default(now()) @map("created_at")
+
+  @@index([memberId, createdAt])
+  @@index([paymentId])
+  @@map("credit_ledger")
 }
 
 // ---------------------------------------------------------------------------
@@ -300,10 +385,13 @@ model PenaltyRule {
   effectiveFrom    DateTime          @default(now()) @map("effective_from")
   version          Int               @default(1) @map("version")
   notes            String?           @map("notes")
+  deletedAt        DateTime?         @map("deleted_at") // soft delete — archived rules keep their penalties intact
+  usageCount       Int               @default(0) @map("usage_count") // penalties snapshotted under this rule
   createdAt        DateTime          @default(now()) @map("created_at")
   updatedAt        DateTime          @updatedAt @map("updated_at")
 
   penalties Penalty[]
+  schedules PaymentSchedule[]
 
   @@index([isDefault, enabled])
   @@map("penalty_rules")

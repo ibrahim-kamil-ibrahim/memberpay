@@ -50,8 +50,8 @@ class SettingsRepository {
   Future<void> updateAdminProfile({String? fullName, String? email}) async {
     try {
       await api.dio.put('/admin/profile', data: {
-        if (fullName != null) 'fullName': fullName,
-        if (email != null) 'email': email,
+        'fullName': ?fullName,
+        'email': ?email,
       });
     } catch (e) {
       throw api.parseError(e);

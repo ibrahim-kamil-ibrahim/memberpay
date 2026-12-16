@@ -129,6 +129,21 @@ export async function getPaymentSettings(): Promise<{
   return getSetting('payments', { overpaymentPolicy: 'credit', allowPartialPayments: true, receiptPrefix: 'RCP' });
 }
 
+export interface PaymentMethodsSettings {
+  /** Admin-managed custom method names, shown next to the built-in methods. */
+  custom: string[];
+}
+
+export async function getPaymentMethods(): Promise<PaymentMethodsSettings> {
+  const s = await getSetting<{ custom?: unknown }>('payment_methods', { custom: [] });
+  const custom = Array.isArray(s.custom)
+    ? s.custom
+        .filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        .map((m) => m.trim().slice(0, 60))
+    : [];
+  return { custom: [...new Set(custom)] };
+}
+
 export function invalidateSettingsCache(): void {
   cache.clear();
 }

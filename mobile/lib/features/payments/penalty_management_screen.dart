@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:go_router/go_router.dart';
 import '../../core/di/service_locator.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
@@ -103,6 +104,14 @@ class _PenaltyManagementScreenState extends State<PenaltyManagementScreen> with 
     }
   }
 
+  /// Opens the rule editor (create) and refreshes the list on any change.
+  Future<void> _openRuleEditor({String? ruleId}) async {
+    final changed = await context.push<bool>(
+      ruleId == null ? '/payments/rules' : '/payments/rules?ruleId=$ruleId',
+    );
+    if (changed == true) _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context.watch<LocaleCubit>().state);
@@ -114,8 +123,15 @@ class _PenaltyManagementScreenState extends State<PenaltyManagementScreen> with 
           labelColor: Colors.white,
           unselectedLabelColor: Colors.white70,
           indicatorColor: AppColors.secondaryBlue,
-          tabs: const [Tab(text: 'Penalties'), Tab(text: 'Rules')],
+          tabs: [Tab(text: s.penalties), Tab(text: s.penaltyRules)],
         ),
+        actions: [
+          IconButton(
+            tooltip: s.newRule,
+            icon: const Icon(Icons.add_circle_outline),
+            onPressed: _openRuleEditor,
+          ),
+        ],
       ),
       body: Center(
         child: ConstrainedBox(
@@ -177,7 +193,7 @@ class _PenaltyManagementScreenState extends State<PenaltyManagementScreen> with 
                                 ),
                               ),
                         _rules.isEmpty
-                            ? EmptyStateView(icon: Icons.rule_outlined, title: s.noData)
+                            ? EmptyStateView(icon: Icons.rule_outlined, title: s.noRulesFound)
                             : RefreshIndicator(
                                 onRefresh: _load,
                                 child: ListView.builder(
@@ -185,13 +201,41 @@ class _PenaltyManagementScreenState extends State<PenaltyManagementScreen> with 
                                   itemCount: _rules.length,
                                   itemBuilder: (context, idx) {
                                     final r = _rules[idx];
+                                    final archived = r['deletedAt'] != null;
                                     return Card(
                                       margin: const EdgeInsets.only(bottom: AppSpacing.compact),
                                       child: ListTile(
                                         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: 6),
-                                        title: Text(r['name'].toString(), style: AppTypography.cardHeading),
-                                        subtitle: Text('${r['method']} • Grace: ${r['gracePeriodDays']}d • v${r['version']}', style: AppTypography.supporting),
-                                        trailing: StatusBadge.fromStatus((r['enabled'] == true) ? 'ACTIVE' : 'INACTIVE'),
+                                        onTap: () => _openRuleEditor(ruleId: r['id'].toString()),
+                                        title: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(r['name'].toString(), style: AppTypography.cardHeading),
+                                            ),
+                                            if (archived) ...[
+                                              const SizedBox(width: AppSpacing.xs),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: AppColors.textSecondary.withValues(alpha: 0.12),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  s.archived,
+                                                  style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textSecondary),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                        subtitle: Text(
+                                          '${r['method']} • ${s.gracePeriodDays}: ${r['gracePeriodDays']} • v${r['version']}'
+                                          '${(r['usageCount'] ?? 0) > 0 ? ' • ${s.timesUsed}: ${r['usageCount']}' : ''}',
+                                          style: AppTypography.supporting,
+                                        ),
+                                        trailing: StatusBadge.fromStatus(
+                                          archived ? 'INACTIVE' : (r['enabled'] == true) ? 'ACTIVE' : 'INACTIVE',
+                                        ),
                                       ),
                                     );
                                   },

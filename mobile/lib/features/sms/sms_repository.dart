@@ -48,8 +48,8 @@ class SmsRepository {
   Future<void> updateTemplate(String id, {String? body, bool? enabled}) async {
     try {
       await api.dio.put('/sms/templates/$id', data: {
-        if (body != null) 'body': body,
-        if (enabled != null) 'enabled': enabled,
+        'body': ?body,
+        'enabled': ?enabled,
       });
     } catch (e) {
       throw api.parseError(e);

@@ -92,7 +92,7 @@ async function main() {
     key: string;
     language: string;
     name: string;
-    messageType: 'DUE_REMINDER' | 'DUE_TODAY' | 'OVERDUE' | 'PENALTY' | 'PAYMENT_CONFIRMATION' | 'BALANCE_UPDATE' | 'SCHEDULE_CHANGE';
+    messageType: 'DUE_REMINDER' | 'DUE_TODAY' | 'OVERDUE' | 'PENALTY' | 'PAYMENT_CONFIRMATION' | 'ADVANCE_CONFIRMATION' | 'BALANCE_UPDATE' | 'SCHEDULE_CHANGE';
     body: string;
   }> = [
     {
@@ -150,6 +150,20 @@ async function main() {
       name: 'Payment Confirmation (English)',
       messageType: 'PAYMENT_CONFIRMATION',
       body: 'Hello {member_name}, your payment of {amount} has been received (Receipt: {receipt_number}). Remaining balance: {outstanding_amount}. Thank you.',
+    },
+    {
+      key: 'advance_confirmation',
+      language: 'en',
+      name: 'Advance Payment Confirmation (English)',
+      messageType: 'ADVANCE_CONFIRMATION',
+      body: 'Hello {member_name}, your advance payment of {amount} (Receipt: {receipt_number}) has been recorded. Available credit: {credit_amount}. Total outstanding: {outstanding_amount}. Thank you.',
+    },
+    {
+      key: 'advance_confirmation',
+      language: 'om',
+      name: 'Mirkaneessa Kaffaltii Dabalata (Oromoo)',
+      messageType: 'ADVANCE_CONFIRMATION',
+      body: 'Akkam jirtu {member_name}? Kaffaltiin dabalata {amount} (Fiyaayalessa {receipt_number}) galamaa\'eera. Kaabaa hafe: {credit_amount}. Waliigala kaffaltii hafee {outstanding_amount}. Galatoomaa.',
     },
   ];
 

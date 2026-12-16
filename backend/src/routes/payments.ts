@@ -22,6 +22,10 @@ const recordPaymentSchema = z.object({
   amountMinor: minorAmount,
   paymentDate: calendarDate.optional(),
   method: z.enum(['CASH', 'BANK_TRANSFER', 'MOBILE_MONEY', 'OTHER']),
+  methodCustom: z.string().min(1).max(60).optional().nullable(),
+  transactionReference: z.string().min(1).max(100).optional().nullable(),
+  allocationMode: z.enum(['OLDEST', 'MANUAL', 'CREDIT']).optional(),
+  occurrenceIds: z.array(uuid).max(500).optional(),
   receiptNumber: z.string().max(64).optional().nullable(),
   idempotencyKey: z.string().max(128).optional().nullable(),
   notes: z.string().max(1000).optional().nullable(),
@@ -31,7 +35,10 @@ const recordPaymentSchema = z.object({
 const applyCreditSchema = z.object({
   memberId: uuid,
   amountMinor: minorAmount.optional(),
-  idempotencyKey: z.string().max(128).optional().nullable(),
+});
+
+const reversePaymentSchema = z.object({
+  reason: z.string().min(2).max(500),
 });
 
 router.get(
@@ -41,6 +48,9 @@ router.get(
       memberId: (req.query.memberId as string) || undefined,
       scheduleId: (req.query.scheduleId as string) || undefined,
       method: (req.query.method as 'CASH' | 'BANK_TRANSFER' | 'MOBILE_MONEY' | 'OTHER') || undefined,
+      type: (req.query.type as 'FULL' | 'PARTIAL' | 'ADVANCE' | 'OVERPAYMENT' | 'CREDIT_APPLIED') || undefined,
+      reversed:
+        req.query.reversed === 'true' ? true : req.query.reversed === 'false' ? false : undefined,
       from: (req.query.from as string) || undefined,
       to: (req.query.to as string) || undefined,
       page: Number(req.query.page) || undefined,
@@ -79,6 +89,10 @@ router.post(
         amountMinor: req.body.amountMinor,
         paymentDate: req.body.paymentDate,
         method: req.body.method,
+        methodCustom: req.body.methodCustom ?? undefined,
+        transactionReference: req.body.transactionReference ?? undefined,
+        allocationMode: req.body.allocationMode,
+        occurrenceIds: req.body.occurrenceIds,
         receiptNumber: req.body.receiptNumber ?? undefined,
         idempotencyKey: req.body.idempotencyKey ?? undefined,
         notes: req.body.notes ?? undefined,
@@ -97,10 +111,18 @@ router.post(
       {
         memberId: req.body.memberId,
         amountMinor: req.body.amountMinor,
-        idempotencyKey: req.body.idempotencyKey ?? undefined,
       },
       ctx(req),
     );
+    ok(res, result);
+  }),
+);
+
+router.post(
+  '/:id/reverse',
+  validateBody(reversePaymentSchema),
+  asyncHandler(async (req, res) => {
+    const result = await paymentService.reversePayment(req.params.id, { reason: req.body.reason }, ctx(req));
     ok(res, result);
   }),
 );

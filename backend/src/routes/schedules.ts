@@ -33,6 +33,7 @@ const createScheduleSchema = z.object({
   gracePeriodDays: z.coerce.number().int().min(0).max(365).optional(),
   endDate: calendarDate.optional().nullable(),
   notes: z.string().max(1000).optional().nullable(),
+  penaltyRuleId: uuid.optional().nullable(),
 });
 
 const updateScheduleSchema = z.object({
@@ -44,6 +45,7 @@ const updateScheduleSchema = z.object({
   notes: z.string().max(1000).optional().nullable(),
   customRecurrence: customRecurrenceSchema.optional().nullable(),
   applyToFutureOccurrences: z.boolean().optional(),
+  penaltyRuleId: uuid.optional().nullable(),
 });
 
 router.get(
@@ -98,6 +100,7 @@ router.post(
         gracePeriodDays: req.body.gracePeriodDays,
         endDate: req.body.endDate ?? undefined,
         notes: req.body.notes ?? undefined,
+        penaltyRuleId: req.body.penaltyRuleId ?? undefined,
       },
       ctx(req),
     );

@@ -1,7 +1,7 @@
 import { prisma, withTransaction, Tx } from '../db/prisma';
 import { errors } from '../lib/errors';
 import { addDays, CalendarDate, compareDates, diffDays, toCalendarDate, todayIn } from '../lib/dates';
-import { minorToString } from '../lib/money';
+import { formatMinor, minorToString } from '../lib/money';
 import { recordAudit } from './auditService';
 import { getPenaltySettings } from './settingsService';
 import type { PenaltyMethod, PenaltyFrequency, Prisma } from '@prisma/client';
@@ -163,10 +163,31 @@ export function planPenalties(ctx: PenaltyCalculationContext): PlannedPenalty[] 
 export async function getActivePenaltyRule(tx?: Tx): Promise<PenaltyRuleRow | null> {
   const client = tx ?? prisma;
   const rule = await client.penaltyRule.findFirst({
-    where: { enabled: true, effectiveFrom: { lte: new Date() } },
+    where: { enabled: true, deletedAt: null, effectiveFrom: { lte: new Date() } },
     orderBy: [{ effectiveFrom: 'desc' }, { version: 'desc' }],
   });
   return rule as PenaltyRuleRow | null;
+}
+
+/**
+ * The rule that applies to one schedule: the schedule's own assignment wins,
+ * otherwise the current global rule. A disabled assigned rule means "no new
+ * penalties for this schedule" (deactivation semantics) — it does NOT fall
+ * back to the global rule. A soft-deleted rule never applies (archiving a
+ * rule clears every schedule assignment in the same transaction).
+ */
+export async function getRuleForSchedule(
+  schedule: { id: string; penaltyRuleId?: string | null },
+  tx?: Tx,
+): Promise<PenaltyRuleRow> {
+  const client = tx ?? prisma;
+  if (schedule.penaltyRuleId) {
+    const assigned = await client.penaltyRule.findFirst({
+      where: { id: schedule.penaltyRuleId, deletedAt: null },
+    });
+    if (assigned) return assigned as PenaltyRuleRow;
+  }
+  return getEffectiveRule(tx);
 }
 
 export async function getEffectiveRule(tx?: Tx): Promise<PenaltyRuleRow> {
@@ -215,7 +236,7 @@ export async function applyPenaltiesForOccurrence(
     const principalPaid = occurrence.paidMinor - occurrence.penaltyPaidMinor;
     if (principalPaid >= occurrence.amountMinor) return { created: 0, amounts: 0n };
 
-    const rule = await getEffectiveRule(client);
+    const rule = await getRuleForSchedule(occurrence.schedule, client);
     if (!rule.enabled || rule.method === 'NONE') return { created: 0, amounts: 0n };
 
     const dueDate = toCalendarDate(occurrence.dueDate);
@@ -292,6 +313,28 @@ export async function applyPenaltiesForOccurrence(
       await client.scheduleOccurrence.update({
         where: { id: occurrence.id },
         data: { penaltyMinor: { increment: amounts } },
+      });
+      if (rule.id) {
+        // Same reasoning: increment-only keeps the usage counter race-free.
+        await client.penaltyRule.update({
+          where: { id: rule.id },
+          data: { usageCount: { increment: created } },
+        });
+      }
+      // Money-changing background event: who charged what (adminId is null
+      // because the scheduler runs unattended).
+      await recordAudit({
+        adminId: null,
+        action: 'PENALTY_APPLIED',
+        entityType: 'schedule_occurrence',
+        entityId: occurrence.id,
+        metadata: {
+          daysCreated: created,
+          amountMinor: amounts.toString(),
+          ruleId: rule.id,
+          ruleName: rule.name,
+          memberId: occurrence.memberId,
+        },
       });
     }
     return { created, amounts };
@@ -680,6 +723,15 @@ export async function createPenaltyRule(
 }
 
 function validateRuleParams(method: PenaltyMethod, params: Record<string, unknown>): void {
+  const requirePositiveInt = (value: unknown, label: string): bigint => {
+    try {
+      const v = typeof value === 'bigint' ? value : BigInt(String(value));
+      if (v <= 0n) throw new Error('non-positive');
+      return v;
+    } catch {
+      throw errors.validation(`${label} must be a positive integer amount in minor units`);
+    }
+  };
   const requireNonNegativeInt = (value: unknown, label: string): bigint | null => {
     if (value === undefined || value === null) return null;
     try {
@@ -692,28 +744,71 @@ function validateRuleParams(method: PenaltyMethod, params: Record<string, unknow
   };
   switch (method) {
     case 'FIXED_DAILY':
-      requireNonNegativeInt(params.dailyAmountMinor, 'dailyAmountMinor');
+      if (params.dailyAmountMinor === undefined || params.dailyAmountMinor === null) {
+        throw errors.validation('dailyAmountMinor is required for FIXED_DAILY rules');
+      }
+      requirePositiveInt(params.dailyAmountMinor, 'dailyAmountMinor');
       break;
     case 'PROGRESSIVE_DAILY':
       if (params.steps) {
-        if (!Array.isArray(params.steps)) throw errors.validation('steps must be an array');
-        params.steps.forEach((s, i) => requireNonNegativeInt(s, `steps[${i}]`));
+        if (!Array.isArray(params.steps) || !params.steps.length) throw errors.validation('steps must be a non-empty array');
+        params.steps.forEach((s, i) => requirePositiveInt(s, `steps[${i}]`));
       } else {
-        requireNonNegativeInt(params.stepAmountMinor, 'stepAmountMinor');
+        if (params.stepAmountMinor === undefined || params.stepAmountMinor === null) {
+          throw errors.validation('stepAmountMinor (or steps) is required for PROGRESSIVE_DAILY rules');
+        }
+        requirePositiveInt(params.stepAmountMinor, 'stepAmountMinor');
       }
       break;
-    case 'CUSTOM_RULE':
-      if (!Array.isArray(params.rules)) throw errors.validation('Custom rule requires a rules array');
-      (params.rules as Array<Record<string, unknown>>).forEach((r, i) => {
+    case 'CUSTOM_RULE': {
+      if (!Array.isArray(params.rules) || params.rules.length === 0) {
+        throw errors.validation('A custom rule needs at least one tier in the rules array');
+      }
+      const tiers = (params.rules as Array<Record<string, unknown>>).map((r, i) => {
         const from = Number(r.fromDay);
-        const to = Number(r.toDay ?? Number.MAX_SAFE_INTEGER);
-        if (!Number.isInteger(from) || from < 1) throw errors.validation(`rules[${i}].fromDay must be >= 1`);
-        if (to < from) throw errors.validation(`rules[${i}].toDay must be >= fromDay`);
-        requireNonNegativeInt(r.amountMinor, `rules[${i}].amountMinor`);
+        const openEnded = r.toDay === null || r.toDay === undefined;
+        const to = openEnded ? Number.POSITIVE_INFINITY : Number(r.toDay);
+        if (!Number.isInteger(from) || from < 1) {
+          throw errors.validation(`rules[${i}].fromDay must be an integer >= 1`);
+        }
+        if (!openEnded && (!Number.isInteger(to) || to < from)) {
+          throw errors.validation(`rules[${i}].toDay must be an integer >= fromDay (or null for open-ended)`);
+        }
+        if (r.amountMinor === undefined || r.amountMinor === null) {
+          throw errors.validation(`rules[${i}].amountMinor is required`);
+        }
+        requirePositiveInt(r.amountMinor, `rules[${i}].amountMinor`);
+        return { i, from, to };
       });
+      // Tiers must start at day 1, be contiguous, and never overlap.
+      // (A penalty-free start is what gracePeriodDays is for.)
+      tiers.sort((a, b) => a.from - b.from);
+      if (tiers[0].from !== 1) {
+        throw errors.validation('Penalty tiers must start at day 1 — use gracePeriodDays for a penalty-free grace period');
+      }
+      for (let k = 1; k < tiers.length; k++) {
+        const prev = tiers[k - 1];
+        const cur = tiers[k];
+        if (cur.from <= prev.to) {
+          const prevRange = prev.to === Number.POSITIVE_INFINITY ? `day ${prev.from}+` : `days ${prev.from}-${prev.to}`;
+          throw errors.validation(`Tier ${cur.i + 1} (starting day ${cur.from}) overlaps tier ${prev.i + 1} (${prevRange})`);
+        }
+        if (cur.from > prev.to + 1) {
+          throw errors.validation(
+            `Missing penalty days: days ${prev.to + 1}-${cur.from - 1} are not covered by any tier`,
+          );
+        }
+      }
+      if (params.defaultAmountMinor !== undefined && params.defaultAmountMinor !== null) {
+        requireNonNegativeInt(params.defaultAmountMinor, 'defaultAmountMinor');
+      }
       break;
+    }
     case 'FIXED_ONE_TIME':
-      requireNonNegativeInt(params.oneTimeAmountMinor, 'oneTimeAmountMinor');
+      if (params.oneTimeAmountMinor === undefined || params.oneTimeAmountMinor === null) {
+        throw errors.validation('oneTimeAmountMinor is required for FIXED_ONE_TIME rules');
+      }
+      requirePositiveInt(params.oneTimeAmountMinor, 'oneTimeAmountMinor');
       break;
     default:
       break;
@@ -734,6 +829,9 @@ export interface PenaltyRuleDto {
   effectiveFrom: string;
   version: number;
   notes: string | null;
+  deletedAt: string | null;
+  usageCount: number;
+  scheduleCount: number;
   createdAt: string;
 }
 
@@ -751,6 +849,9 @@ export function ruleToDto(r: {
   effectiveFrom: Date;
   version: number;
   notes: string | null;
+  deletedAt?: Date | null;
+  usageCount?: number;
+  scheduleCount?: number;
   createdAt: Date;
 }): PenaltyRuleDto {
   return {
@@ -767,13 +868,34 @@ export function ruleToDto(r: {
     effectiveFrom: r.effectiveFrom.toISOString(),
     version: r.version,
     notes: r.notes,
+    deletedAt: r.deletedAt ? r.deletedAt.toISOString() : null,
+    usageCount: r.usageCount ?? 0,
+    scheduleCount: r.scheduleCount ?? 0,
     createdAt: r.createdAt.toISOString(),
   };
 }
 
 export async function listPenaltyRules(): Promise<PenaltyRuleDto[]> {
-  const rules = await prisma.penaltyRule.findMany({ orderBy: [{ effectiveFrom: 'desc' }, { version: 'desc' }] });
-  return rules.map(ruleToDto);
+  const [rules, assignments] = await Promise.all([
+    prisma.penaltyRule.findMany({
+      where: { deletedAt: null },
+      orderBy: [{ effectiveFrom: 'desc' }, { version: 'desc' }],
+    }),
+    prisma.paymentSchedule.groupBy({ by: ['penaltyRuleId'], _count: { _all: true } }),
+  ]);
+  const scheduleCountByRule = new Map<string, number>();
+  for (const a of assignments) {
+    if (a.penaltyRuleId) scheduleCountByRule.set(a.penaltyRuleId, a._count._all);
+  }
+  return rules.map((r) => ruleToDto({ ...r, scheduleCount: scheduleCountByRule.get(r.id) ?? 0 }));
+}
+
+/** Single rule with its usage counters (archived rules included). */
+export async function getPenaltyRule(id: string): Promise<PenaltyRuleDto> {
+  const rule = await prisma.penaltyRule.findUnique({ where: { id } });
+  if (!rule) throw errors.notFound('Penalty rule not found');
+  const scheduleCount = await prisma.paymentSchedule.count({ where: { penaltyRuleId: id } });
+  return ruleToDto({ ...rule, scheduleCount });
 }
 
 /** Updates the live rule in place (audit logged); history lives in penalties.ruleSnapshot. */
@@ -784,6 +906,7 @@ export async function updatePenaltyRule(
 ): Promise<PenaltyRuleDto> {
   const existing = await prisma.penaltyRule.findUnique({ where: { id } });
   if (!existing) throw errors.notFound('Penalty rule not found');
+  if (existing.deletedAt) throw errors.conflict('This rule is archived. Restore it before editing.');
   if (input.params) validateRuleParams(input.method ?? existing.method, input.params);
 
   const data: Prisma.PenaltyRuleUpdateInput = {};
@@ -800,6 +923,9 @@ export async function updatePenaltyRule(
   if (input.params !== undefined) data.params = input.params as never;
   if (input.effectiveFrom !== undefined) data.effectiveFrom = new Date(`${input.effectiveFrom}T00:00:00.000Z`);
   if (input.notes !== undefined) data.notes = input.notes;
+  // Every edit is a new revision: penalties already created keep the snapshot
+  // they were calculated with (ruleSnapshot), never this row's current values.
+  data.version = { increment: 1 };
 
   const updated = await prisma.penaltyRule.update({ where: { id }, data });
   await recordAudit({
@@ -818,4 +944,257 @@ export async function updatePenaltyRule(
     ip: ctx.ip,
   });
   return ruleToDto(updated);
+}
+
+/** Activates or deactivates a rule (idempotent, audit logged). */
+export async function setPenaltyRuleEnabled(
+  id: string,
+  enabled: boolean,
+  ctx: { adminId: string; ip?: string; userAgent?: string },
+): Promise<PenaltyRuleDto> {
+  const existing = await prisma.penaltyRule.findUnique({ where: { id } });
+  if (!existing || existing.deletedAt) throw errors.notFound('Penalty rule not found');
+  if (existing.enabled !== enabled) {
+    await prisma.penaltyRule.update({ where: { id }, data: { enabled } });
+    await recordAudit({
+      adminId: ctx.adminId,
+      action: enabled ? 'PENALTY_RULE_ACTIVATED' : 'PENALTY_RULE_DEACTIVATED',
+      entityType: 'penalty_rule',
+      entityId: id,
+      before: { enabled: existing.enabled },
+      after: { enabled, name: existing.name },
+      ip: ctx.ip,
+      userAgent: ctx.userAgent,
+    });
+  }
+  return getPenaltyRule(id);
+}
+
+/**
+ * Deletes a rule. Rules that have ever been used (penalties recorded or
+ * schedules assigned) are ARCHIVED instead — soft delete + detach
+ * assignments — because historical penalties reference them. Never-used
+ * rules are hard-deleted. Both paths are audit logged and idempotent.
+ */
+export async function deletePenaltyRule(
+  id: string,
+  ctx: { adminId: string; ip?: string; userAgent?: string },
+): Promise<{ deleted: boolean; archived: boolean; rule: PenaltyRuleDto }> {
+  const existing = await prisma.penaltyRule.findUnique({
+    where: { id },
+    include: { penalties: { select: { id: true }, take: 1 } },
+  });
+  if (!existing) throw errors.notFound('Penalty rule not found');
+  if (existing.deletedAt) return { deleted: false, archived: true, rule: await getPenaltyRule(id) };
+
+  const assignedSchedules = await prisma.paymentSchedule.count({ where: { penaltyRuleId: id } });
+  const used = existing.penalties.length > 0 || existing.usageCount > 0 || assignedSchedules > 0;
+
+  if (!used) {
+    await withTransaction(async (tx) => {
+      await tx.penaltyRule.delete({ where: { id } });
+    });
+    await recordAudit({
+      adminId: ctx.adminId,
+      action: 'PENALTY_RULE_DELETED',
+      entityType: 'penalty_rule',
+      entityId: id,
+      before: { name: existing.name, method: existing.method, used: false },
+      ip: ctx.ip,
+      userAgent: ctx.userAgent,
+    });
+    // The DTO is informational after a hard delete; mirror the deleted row.
+    return { deleted: true, archived: false, rule: ruleToDto({ ...existing, scheduleCount: 0 }) };
+  }
+
+  await withTransaction(async (tx) => {
+    // Detach assignments so no schedule keeps pointing at an archived rule.
+    await tx.paymentSchedule.updateMany({ where: { penaltyRuleId: id }, data: { penaltyRuleId: null } });
+    await tx.penaltyRule.update({ where: { id }, data: { deletedAt: new Date(), enabled: false } });
+  });
+  await recordAudit({
+    adminId: ctx.adminId,
+    action: 'PENALTY_RULE_ARCHIVED',
+    entityType: 'penalty_rule',
+    entityId: id,
+    before: { name: existing.name, method: existing.method, enabled: existing.enabled },
+    after: { deletedAt: 'now', enabled: false, detachedSchedules: assignedSchedules },
+    ip: ctx.ip,
+    userAgent: ctx.userAgent,
+  });
+  return { deleted: false, archived: true, rule: await getPenaltyRule(id) };
+}
+
+/** Restores an archived rule. It comes back disabled — activate it explicitly. */
+export async function restorePenaltyRule(
+  id: string,
+  ctx: { adminId: string; ip?: string; userAgent?: string },
+): Promise<PenaltyRuleDto> {
+  const existing = await prisma.penaltyRule.findUnique({ where: { id } });
+  if (!existing) throw errors.notFound('Penalty rule not found');
+  if (!existing.deletedAt) return getPenaltyRule(id);
+
+  await prisma.penaltyRule.update({ where: { id }, data: { deletedAt: null, enabled: false } });
+  await recordAudit({
+    adminId: ctx.adminId,
+    action: 'PENALTY_RULE_RESTORED',
+    entityType: 'penalty_rule',
+    entityId: id,
+    before: { deletedAt: existing.deletedAt.toISOString(), enabled: existing.enabled },
+    after: { deletedAt: null, enabled: false },
+    ip: ctx.ip,
+    userAgent: ctx.userAgent,
+  });
+  return getPenaltyRule(id);
+}
+
+// ---------------------------------------------------------------------------
+// Preview — what a rule would charge, without writing anything
+// ---------------------------------------------------------------------------
+
+export interface PreviewPenaltyInput {
+  ruleId?: string;
+  occurrenceId?: string;
+  dueDate?: CalendarDate;
+  today?: CalendarDate;
+  // inline rule (preview an unsaved rule): method + params required together
+  name?: string;
+  method?: PenaltyMethod;
+  gracePeriodDays?: number;
+  maxPenaltyMinor?: bigint | null;
+  penaltyStartDate?: CalendarDate | null;
+  frequency?: PenaltyFrequency;
+  params?: Record<string, unknown>;
+}
+
+export interface PenaltyPreviewDto {
+  rule: {
+    id: string;
+    name: string;
+    method: PenaltyMethod;
+    enabled: boolean;
+    frequency: PenaltyFrequency;
+    gracePeriodDays: number;
+    params: unknown;
+    version: number;
+    source: 'inline' | 'ruleId' | 'schedule' | 'global';
+  };
+  scanEnabled: boolean;
+  dueDate: CalendarDate;
+  today: CalendarDate;
+  overdueDays: number;
+  graceDays: number;
+  alreadyChargedMinor: string;
+  planned: Array<{ day: number; penaltyDate: CalendarDate; amountMinor: string; amountText: string }>;
+  totalMinor: string;
+  totalText: string;
+}
+
+export async function previewPenaltyRule(input: PreviewPenaltyInput): Promise<PenaltyPreviewDto> {
+  let rule: PenaltyRuleRow;
+  let source: PenaltyPreviewDto['rule']['source'];
+
+  if (input.method) {
+    const params = input.params ?? {};
+    validateRuleParams(input.method, params);
+    rule = {
+      id: 'preview',
+      name: input.name ?? 'Preview rule',
+      method: input.method,
+      enabled: true,
+      isDefault: false,
+      gracePeriodDays: input.gracePeriodDays ?? 0,
+      maxPenaltyMinor: input.maxPenaltyMinor ?? null,
+      penaltyStartDate: input.penaltyStartDate ? new Date(`${input.penaltyStartDate}T00:00:00.000Z`) : null,
+      frequency: input.frequency ?? 'DAILY',
+      params,
+      effectiveFrom: new Date(),
+      version: 0,
+    };
+    source = 'inline';
+  } else if (input.ruleId) {
+    const found = await prisma.penaltyRule.findUnique({ where: { id: input.ruleId } });
+    if (!found) throw errors.notFound('Penalty rule not found');
+    rule = found as PenaltyRuleRow;
+    source = 'ruleId';
+  } else {
+    rule = await getEffectiveRule();
+    source = 'global';
+  }
+
+  const settings = await getPenaltySettings();
+  let dueDate: CalendarDate;
+  let scheduleGraceDays = 0;
+  let alreadyCharged = 0n;
+  const existingDays = new Set<string>();
+  let graceUntil: CalendarDate | null = null;
+  let gracePausedDays = 0;
+
+  if (input.occurrenceId) {
+    const occ = await prisma.scheduleOccurrence.findUnique({
+      where: { id: input.occurrenceId },
+      include: {
+        schedule: true,
+        penalties: { select: { penaltyDate: true, amountMinor: true, waivedMinor: true } },
+      },
+    });
+    if (!occ) throw errors.notFound('Installment not found');
+    dueDate = toCalendarDate(occ.dueDate);
+    scheduleGraceDays = occ.schedule.gracePeriodDays;
+    graceUntil = occ.graceUntil ? toCalendarDate(occ.graceUntil) : null;
+    gracePausedDays = occ.gracePausedDays;
+    for (const p of occ.penalties) {
+      existingDays.add(toCalendarDate(p.penaltyDate));
+      alreadyCharged += p.amountMinor - p.waivedMinor;
+    }
+    if (source === 'global') source = occ.schedule.penaltyRuleId ? 'schedule' : 'global';
+  } else if (input.dueDate) {
+    dueDate = input.dueDate;
+  } else {
+    throw errors.validation('Provide an occurrenceId or a dueDate to preview');
+  }
+
+  const today = input.today ?? todayIn();
+  const plan = planPenalties({
+    dueDate,
+    today,
+    scheduleGraceDays,
+    rule,
+    alreadyCharged,
+    existingDays,
+    graceUntil,
+    gracePausedDays,
+    graceResumeMode: settings.graceResumeMode,
+  });
+
+  const total = plan.reduce((acc, p) => acc + p.amountMinor, 0n);
+  const overdueDays = Math.max(0, diffDays(dueDate, today));
+
+  return {
+    rule: {
+      id: rule.id,
+      name: rule.name,
+      method: rule.method,
+      enabled: rule.enabled,
+      frequency: rule.frequency,
+      gracePeriodDays: rule.gracePeriodDays,
+      params: rule.params,
+      version: rule.version,
+      source,
+    },
+    scanEnabled: settings.enabled,
+    dueDate,
+    today,
+    overdueDays,
+    graceDays: Math.max(0, rule.gracePeriodDays, scheduleGraceDays),
+    alreadyChargedMinor: minorToString(alreadyCharged),
+    planned: plan.map((p) => ({
+      day: p.day,
+      penaltyDate: p.penaltyDate,
+      amountMinor: minorToString(p.amountMinor),
+      amountText: formatMinor(p.amountMinor),
+    })),
+    totalMinor: minorToString(total),
+    totalText: formatMinor(total),
+  };
 }

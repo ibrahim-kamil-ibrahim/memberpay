@@ -43,6 +43,21 @@ const ruleSchema = z.object({
   notes: z.string().max(1000).optional().nullable(),
 });
 
+const previewSchema = z.object({
+  ruleId: uuid.optional(),
+  occurrenceId: uuid.optional(),
+  dueDate: calendarDate.optional(),
+  today: calendarDate.optional(),
+  // inline (unsaved) rule — method + params travel together
+  name: z.string().min(2).max(120).optional(),
+  method: z.enum(['NONE', 'FIXED_DAILY', 'PROGRESSIVE_DAILY', 'CUSTOM_RULE', 'FIXED_ONE_TIME']).optional(),
+  gracePeriodDays: z.coerce.number().int().min(0).max(365).optional(),
+  maxPenaltyMinor: optionalMinorAmount.optional().nullable(),
+  penaltyStartDate: calendarDate.optional().nullable(),
+  frequency: z.enum(['DAILY', 'WEEKLY', 'ONCE']).optional(),
+  params: z.record(z.unknown()).optional(),
+});
+
 router.get(
   '/',
   asyncHandler(async (req, res) => {
@@ -61,6 +76,67 @@ router.get(
   '/rules',
   asyncHandler(async (_req, res) => {
     const result = await penaltyService.listPenaltyRules();
+    ok(res, result);
+  }),
+);
+
+router.get(
+  '/rules/:id',
+  asyncHandler(async (req, res) => {
+    const result = await penaltyService.getPenaltyRule(req.params.id);
+    ok(res, result);
+  }),
+);
+
+router.post(
+  '/rules/preview',
+  validateBody(previewSchema),
+  asyncHandler(async (req, res) => {
+    const result = await penaltyService.previewPenaltyRule({
+      ruleId: req.body.ruleId,
+      occurrenceId: req.body.occurrenceId,
+      dueDate: req.body.dueDate,
+      today: req.body.today,
+      name: req.body.name,
+      method: req.body.method,
+      gracePeriodDays: req.body.gracePeriodDays,
+      maxPenaltyMinor: req.body.maxPenaltyMinor ?? null,
+      penaltyStartDate: req.body.penaltyStartDate ?? null,
+      frequency: req.body.frequency,
+      params: req.body.params,
+    });
+    ok(res, result);
+  }),
+);
+
+router.post(
+  '/rules/:id/activate',
+  asyncHandler(async (req, res) => {
+    const result = await penaltyService.setPenaltyRuleEnabled(req.params.id, true, ctx(req));
+    ok(res, result);
+  }),
+);
+
+router.post(
+  '/rules/:id/deactivate',
+  asyncHandler(async (req, res) => {
+    const result = await penaltyService.setPenaltyRuleEnabled(req.params.id, false, ctx(req));
+    ok(res, result);
+  }),
+);
+
+router.post(
+  '/rules/:id/restore',
+  asyncHandler(async (req, res) => {
+    const result = await penaltyService.restorePenaltyRule(req.params.id, ctx(req));
+    ok(res, result);
+  }),
+);
+
+router.delete(
+  '/rules/:id',
+  asyncHandler(async (req, res) => {
+    const result = await penaltyService.deletePenaltyRule(req.params.id, ctx(req));
     ok(res, result);
   }),
 );

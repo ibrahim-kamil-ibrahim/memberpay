@@ -11,8 +11,8 @@ class ReportsRepository {
     try {
       final res = await api.dio.get('/reports', queryParameters: {
         'period': period,
-        if (from != null) 'from': from,
-        if (to != null) 'to': to,
+        'from': ?from,
+        'to': ?to,
       });
       return Map<String, dynamic>.from(res.data['data'] as Map);
     } catch (e) {
@@ -30,8 +30,8 @@ class ReportsRepository {
         filePath,
         queryParameters: {
           'period': period,
-          if (from != null) 'from': from,
-          if (to != null) 'to': to,
+          'from': ?from,
+          'to': ?to,
         },
         options: Options(responseType: ResponseType.bytes),
       );

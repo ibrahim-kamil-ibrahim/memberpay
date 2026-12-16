@@ -17,6 +17,7 @@ import {
 import { formatMinor } from '../lib/money';
 import { errors } from '../lib/errors';
 import { getSmsStats } from './smsService';
+import { getMemberStatement, MemberStatement } from './memberStatementService';
 import type { PaymentMethod, Prisma } from '@prisma/client';
 
 export type ReportPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom';
@@ -63,6 +64,7 @@ export interface FinancialReport {
   range: ReportRange;
   generatedAt: string;
   totals: {
+    /** Real cash kept in the period: excludes reversed payments and legacy CREDIT_APPLIED rows. */
     paymentsCollected: string;
     paymentsCount: number;
     partialPayments: number;
@@ -71,11 +73,22 @@ export interface FinancialReport {
     penaltiesApplied: string;
     penaltiesWaived: string;
     penaltyOutstanding: string;
+    /** Member credit held right now (global, as of report generation). */
     creditBalance: string;
-    /** Cash actually received — penalties (paid or unpaid) are excluded. */
+    /** Alias of paymentsCollected — penalties are never counted as income. */
     collectedIncome: string;
+    /** Payments reversed inside the period (by reversal date). */
+    refundsTotal: string;
+    refundsCount: number;
+    /** Credit ledger movements inside the period. */
+    creditReceived: string;
+    creditAllocated: string;
+    creditRefunded: string;
+    /** Credit that arrived in the period but was not yet applied to charges. */
+    unallocatedCredit: string;
   };
   byMethod: Array<{ method: string; totalMinor: string; count: number }>;
+  byType: Array<{ type: string; totalMinor: string; count: number }>;
   daily: Array<{ date: CalendarDate; totalMinor: string; count: number }>;
   byMember: Array<{
     memberId: string;
@@ -112,52 +125,103 @@ function rangeFilter(from: CalendarDate, to: CalendarDate): Prisma.PaymentWhereI
   };
 }
 
+/**
+ * Cash actually kept: reversed payments are returned to the member (see
+ * reversePayment) and CREDIT_APPLIED rows are legacy bookkeeping, not money.
+ * Legacy rows with type = null are real pre-upgrade cash and stay included.
+ */
+function cashFilter(from: CalendarDate, to: CalendarDate): Prisma.PaymentWhereInput {
+  return {
+    ...rangeFilter(from, to),
+    reversedAt: null,
+    OR: [{ type: null }, { type: { not: 'CREDIT_APPLIED' } }],
+  };
+}
+
+function endOfDay(d: CalendarDate): Date {
+  return new Date(`${d}T23:59:59.999Z`);
+}
+
 export async function buildReport(query: ReportQuery): Promise<FinancialReport> {
   const range = resolveRange(query);
-  const filter = rangeFilter(range.from, range.to);
+  const cash = cashFilter(range.from, range.to);
+  const fromStart = new Date(`${range.from}T00:00:00.000Z`);
+  const toEnd = endOfDay(range.to);
 
-  const [payments, paymentSum, byMethod, daily, partialCount, penalties, waivedPenalties, outstandingRows, sms] =
-    await Promise.all([
-      prisma.payment.findMany({
-        where: filter,
-        include: { member: { select: { id: true, memberNumber: true, fullName: true } } },
-        orderBy: { paymentDate: 'asc' },
-        take: 5000,
-      }),
-      prisma.payment.aggregate({ _sum: { amountMinor: true }, _count: true, where: filter }),
-      prisma.payment.groupBy({ by: ['method'], _count: true, _sum: { amountMinor: true }, where: filter }),
-      prisma.$queryRaw<Array<{ day: Date; total: bigint; count: bigint }>>`
-        SELECT payment_date AS day, SUM(amount_minor)::bigint AS total, COUNT(*)::bigint AS count
-        FROM payments
-        WHERE payment_date >= ${new Date(`${range.from}T00:00:00.000Z`)}
-          AND payment_date <= ${new Date(`${range.to}T00:00:00.000Z`)}
-        GROUP BY payment_date ORDER BY payment_date ASC`,
-      prisma.payment.count({
-        where: { ...filter, occurrence: { status: 'PARTIALLY_PAID' } },
-      }),
-      prisma.penalty.findMany({
-        where: { createdAt: { gte: new Date(`${range.from}T00:00:00.000Z`), lte: new Date(`${range.to}T23:59:59.999Z`) } },
-        include: { member: { select: { memberNumber: true, fullName: true } } },
-        orderBy: { penaltyDate: 'asc' },
-        take: 2000,
-      }),
-      prisma.penalty.aggregate({
-        _sum: { waivedMinor: true },
-        _count: true,
-        where: { status: { in: ['PARTIALLY_WAIVED', 'FULLY_WAIVED'] }, updatedAt: { gte: new Date(`${range.from}T00:00:00.000Z`), lte: new Date(`${range.to}T23:59:59.999Z`) } },
-      }),
-      prisma.$queryRaw<Array<{ principal: bigint; penalty: bigint; credit: bigint; overdue: bigint }>>`
-        SELECT
-          COALESCE((SELECT SUM(GREATEST(amount_minor - (paid_minor - penalty_paid_minor), 0)) FROM schedule_occurrences WHERE status IN ('OPEN','PARTIALLY_PAID')), 0)::bigint AS principal,
-          COALESCE((SELECT SUM(GREATEST(penalty_minor - waived_minor - penalty_paid_minor, 0)) FROM schedule_occurrences), 0)::bigint AS penalty,
-          COALESCE((SELECT SUM(credit_minor) FROM members), 0)::bigint AS credit,
-          COALESCE((SELECT SUM(GREATEST(amount_minor - (paid_minor - penalty_paid_minor), 0)) FROM schedule_occurrences
-                    WHERE status IN ('OPEN','PARTIALLY_PAID') AND due_date < (now() AT TIME ZONE 'Africa/Addis_Ababa')::date), 0)::bigint AS overdue`,
-      getSmsStats(range.from, range.to),
-    ]);
+  const [
+    payments,
+    paymentSum,
+    byMethod,
+    byType,
+    daily,
+    partialCount,
+    refunds,
+    creditMovements,
+    penalties,
+    waivedPenalties,
+    outstandingRows,
+    sms,
+  ] = await Promise.all([
+    prisma.payment.findMany({
+      where: cash,
+      include: { member: { select: { id: true, memberNumber: true, fullName: true } } },
+      orderBy: { paymentDate: 'asc' },
+      take: 5000,
+    }),
+    prisma.payment.aggregate({ _sum: { amountMinor: true }, _count: true, where: cash }),
+    prisma.payment.groupBy({ by: ['method'], _count: true, _sum: { amountMinor: true }, where: cash }),
+    prisma.payment.groupBy({ by: ['type'], _count: true, _sum: { amountMinor: true }, where: cash }),
+    prisma.$queryRaw<Array<{ day: Date; total: bigint; count: bigint }>>`
+      SELECT payment_date AS day, SUM(amount_minor)::bigint AS total, COUNT(*)::bigint AS count
+      FROM payments
+      WHERE payment_date >= ${fromStart}
+        AND payment_date <= ${new Date(`${range.to}T00:00:00.000Z`)}
+        AND reversed_at IS NULL
+        AND (type IS NULL OR type <> 'CREDIT_APPLIED')
+      GROUP BY payment_date ORDER BY payment_date ASC`,
+    prisma.payment.count({
+      where: { ...cash, occurrence: { status: 'PARTIALLY_PAID' } },
+    }),
+    prisma.payment.aggregate({
+      _sum: { amountMinor: true },
+      _count: true,
+      where: { reversedAt: { gte: fromStart, lte: toEnd } },
+    }),
+    prisma.creditLedger.groupBy({
+      by: ['type'],
+      _sum: { amountMinor: true },
+      _count: true,
+      where: { createdAt: { gte: fromStart, lte: toEnd } },
+    }),
+    prisma.penalty.findMany({
+      where: { createdAt: { gte: fromStart, lte: toEnd } },
+      include: { member: { select: { memberNumber: true, fullName: true } } },
+      orderBy: { penaltyDate: 'asc' },
+      take: 2000,
+    }),
+    prisma.penalty.aggregate({
+      _sum: { waivedMinor: true },
+      _count: true,
+      where: { status: { in: ['PARTIALLY_WAIVED', 'FULLY_WAIVED'] }, updatedAt: { gte: fromStart, lte: toEnd } },
+    }),
+    prisma.$queryRaw<Array<{ principal: bigint; penalty: bigint; credit: bigint; overdue: bigint }>>`
+      SELECT
+        COALESCE((SELECT SUM(GREATEST(amount_minor - (paid_minor - penalty_paid_minor), 0)) FROM schedule_occurrences WHERE status IN ('OPEN','PARTIALLY_PAID')), 0)::bigint AS principal,
+        COALESCE((SELECT SUM(GREATEST(penalty_minor - waived_minor - penalty_paid_minor, 0)) FROM schedule_occurrences), 0)::bigint AS penalty,
+        COALESCE((SELECT SUM(credit_minor) FROM members), 0)::bigint AS credit,
+        COALESCE((SELECT SUM(GREATEST(amount_minor - (paid_minor - penalty_paid_minor), 0)) FROM schedule_occurrences
+                  WHERE status IN ('OPEN','PARTIALLY_PAID') AND due_date < (now() AT TIME ZONE 'Africa/Addis_Ababa')::date), 0)::bigint AS overdue`,
+    getSmsStats(range.from, range.to),
+  ]);
 
   const methodTotals = new Map<string, { total: bigint; count: number }>();
   for (const m of byMethod) methodTotals.set(m.method, { total: m._sum.amountMinor ?? 0n, count: m._count });
+
+  const creditTotals = new Map<string, { total: bigint; count: number }>();
+  for (const c of creditMovements) creditTotals.set(c.type, { total: c._sum.amountMinor ?? 0n, count: c._count });
+  const creditReceived = creditTotals.get('RECEIVED')?.total ?? 0n;
+  const creditAllocated = creditTotals.get('ALLOCATED')?.total ?? 0n;
+  const creditRefunded = creditTotals.get('REFUNDED')?.total ?? 0n;
 
   const byMemberMap = new Map<string, { memberNumber: string; fullName: string; paid: bigint; count: number }>();
   for (const p of payments) {
@@ -185,12 +249,25 @@ export async function buildReport(query: ReportQuery): Promise<FinancialReport> 
       penaltyOutstanding: (outstanding?.penalty ?? 0n).toString(),
       creditBalance: (outstanding?.credit ?? 0n).toString(),
       collectedIncome: (paymentSum._sum.amountMinor ?? 0n).toString(),
+      refundsTotal: (refunds._sum.amountMinor ?? 0n).toString(),
+      refundsCount: refunds._count,
+      creditReceived: creditReceived.toString(),
+      creditAllocated: creditAllocated.toString(),
+      creditRefunded: creditRefunded.toString(),
+      unallocatedCredit: (creditReceived - creditAllocated).toString(),
     },
     byMethod: METHODS.map((method) => ({
       method,
       totalMinor: (methodTotals.get(method)?.total ?? 0n).toString(),
       count: methodTotals.get(method)?.count ?? 0,
     })),
+    byType: byType
+      .map((t) => ({
+        type: t.type ?? 'LEGACY',
+        totalMinor: (t._sum.amountMinor ?? 0n).toString(),
+        count: t._count,
+      }))
+      .sort((a, b) => b.count - a.count),
     daily: daily.map((d) => ({
       date: d.day.toISOString().slice(0, 10),
       totalMinor: d.total.toString(),
@@ -227,15 +304,6 @@ export async function buildReport(query: ReportQuery): Promise<FinancialReport> 
       providerDeliversLive: sms.providerDeliversLive,
     },
   };
-}
-
-function paymentIds(payments: Array<{ id: string }>): string[] {
-  return payments.map((p) => p.id);
-}
-
-async function memberBalancesOfRange(_paymentIds: string[]): Promise<void> {
-  // Outstanding balances are global (as of now), not period scoped.
-  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -275,14 +343,26 @@ export function reportToPdf(report: FinancialReport): Promise<Buffer> {
     };
 
     section('Summary');
-    row('Payments collected', money(report.totals.paymentsCollected));
+    row('Cash collected (kept)', money(report.totals.paymentsCollected));
     row('Number of payments', String(report.totals.paymentsCount));
     row('Partial payments', String(report.totals.partialPayments));
+    row('Refunds (reversed payments)', `${money(report.totals.refundsTotal)} (${report.totals.refundsCount})`);
     row('Outstanding balance', money(report.totals.outstandingBalance));
     row('Overdue balance', money(report.totals.overdueBalance));
     row('Penalties applied (not income)', money(report.totals.penaltiesApplied));
     row('Penalties waived', money(report.totals.penaltiesWaived));
     row('Member credit balance', money(report.totals.creditBalance));
+
+    section('Credit ledger in period');
+    row('Credit received', money(report.totals.creditReceived));
+    row('Credit applied to charges', money(report.totals.creditAllocated));
+    row('Credit refunded', money(report.totals.creditRefunded));
+    row('Unallocated credit received', money(report.totals.unallocatedCredit));
+
+    section('Payments by type');
+    for (const t of report.byType) {
+      if (t.count > 0) row(t.type, `${money(t.totalMinor)} (${t.count})`);
+    }
 
     section('Payments by method');
     for (const m of report.byMethod) {
@@ -343,14 +423,20 @@ export function reportToExcel(report: FinancialReport): Promise<Buffer> {
   summary.getRow(1).font = { bold: true };
   const metrics: Array<[string, number | string]> = [
     ['Period', `${report.range.from} to ${report.range.to} (${report.range.period})`],
-    ['Payments collected (ETB)', money(report.totals.paymentsCollected)],
+    ['Cash collected, kept (ETB)', money(report.totals.paymentsCollected)],
     ['Number of payments', report.totals.paymentsCount],
     ['Partial payments', report.totals.partialPayments],
+    ['Refunds / reversed payments (ETB)', money(report.totals.refundsTotal)],
+    ['Refunds count', report.totals.refundsCount],
     ['Outstanding balance (ETB)', money(report.totals.outstandingBalance)],
     ['Overdue balance (ETB)', money(report.totals.overdueBalance)],
     ['Penalties applied (ETB, not income)', money(report.totals.penaltiesApplied)],
     ['Penalties waived (ETB)', money(report.totals.penaltiesWaived)],
     ['Member credit (ETB)', money(report.totals.creditBalance)],
+    ['Credit received in period (ETB)', money(report.totals.creditReceived)],
+    ['Credit applied in period (ETB)', money(report.totals.creditAllocated)],
+    ['Credit refunded in period (ETB)', money(report.totals.creditRefunded)],
+    ['Unallocated credit received (ETB)', money(report.totals.unallocatedCredit)],
     ['SMS messages', report.sms.total],
     ['SMS delivery rate (%)', report.sms.deliveredRate],
     ['Live carrier delivery', report.sms.providerDeliversLive ? 'Configured' : 'Not configured'],
@@ -376,6 +462,16 @@ export function reportToExcel(report: FinancialReport): Promise<Buffer> {
   ];
   methodSheet.getRow(1).font = { bold: true };
   for (const m of report.byMethod) methodSheet.addRow({ method: m.method, amount: money(m.totalMinor), count: m.count });
+
+  // Sheet 3b — by type
+  const typeSheet = workbook.addWorksheet('Payment types');
+  typeSheet.columns = [
+    { header: 'Type', key: 'type', width: 20 },
+    { header: 'Amount (ETB)', key: 'amount', width: 18 },
+    { header: 'Count', key: 'count', width: 12 },
+  ];
+  typeSheet.getRow(1).font = { bold: true };
+  for (const t of report.byType) typeSheet.addRow({ type: t.type, amount: money(t.totalMinor), count: t.count });
 
   // Sheet 4 — members
   const members = workbook.addWorksheet('Members');
@@ -420,6 +516,154 @@ export function reportToExcel(report: FinancialReport): Promise<Buffer> {
   ];
   smsSheet.getRow(1).font = { bold: true };
   for (const [status, count] of Object.entries(report.sms.byStatus)) smsSheet.addRow({ status, count });
+
+  return workbook.xlsx.writeBuffer().then((buf) => Buffer.from(buf as ArrayBuffer));
+}
+
+// ---------------------------------------------------------------------------
+// Member statement export
+// ---------------------------------------------------------------------------
+
+/** Thin wrapper so export routes share one validated entry point. */
+export async function getMemberStatementExport(
+  memberId: string,
+  query: { from?: string; to?: string },
+): Promise<MemberStatement> {
+  return getMemberStatement(memberId, { from: query.from, to: query.to });
+}
+
+const STATEMENT_LABELS: Record<string, string> = {
+  OPENING: 'Opening balance',
+  CHARGE: 'Installment due',
+  PENALTY: 'Penalty charged',
+  WAIVER: 'Penalty waived',
+  WRITE_OFF: 'Written off',
+  PAYMENT: 'Payment received',
+  CREDIT_APPLIED: 'Credit applied (legacy)',
+  CREDIT_RECEIVED: 'Credit received',
+  CREDIT_ALLOCATED: 'Credit applied to installment',
+  PAYMENT_REVERSED: 'Payment reversed',
+  CREDIT_REFUNDED: 'Credit refunded',
+};
+
+export function statementToPdf(statement: MemberStatement): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ size: 'A4', margin: 40, info: { Title: 'MembaPay Member Statement' } });
+    const chunks: Buffer[] = [];
+    doc.on('data', (c: Buffer) => chunks.push(c));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    const money = (minor: string) => `${formatMinor(BigInt(minor))} ETB`;
+    const s = statement.summary;
+
+    doc.fontSize(20).fillColor('#14213D').text('MembaPay', { align: 'center' });
+    doc.moveDown(0.3);
+    doc.fontSize(13).fillColor('#2563EB').text('Member Statement', { align: 'center' });
+    doc.moveDown(0.5);
+    doc.fontSize(10).fillColor('#333333');
+    doc.text(
+      `${statement.member.fullName} (${statement.member.memberNumber}) — ${statement.member.phoneNumber}`,
+      { align: 'center' },
+    );
+    doc.text(
+      `Period: ${statement.from ? formatDate(statement.from) : 'start'} — ${statement.to ? formatDate(statement.to) : 'today'}`,
+      { align: 'center' },
+    );
+    doc.moveDown(1);
+
+    doc.fontSize(12).fillColor('#14213D').text('Summary');
+    doc.moveDown(0.3);
+    doc.fontSize(10).fillColor('#333333');
+    const row = (label: string, value: string): void => {
+      doc.text(`${label}: ${value}`, { indent: 10 });
+    };
+    row('Charges', money(s.chargesMinor));
+    row('Penalties charged', money(s.penaltiesMinor));
+    row('Penalties waived', money(s.waivedMinor));
+    row('Payments received', money(s.paymentsMinor));
+    row('Payments reversed', money(s.reversedMinor));
+    row('Credit received', money(s.creditReceivedMinor));
+    row('Credit applied', money(s.creditAllocatedMinor));
+    row('Credit refunded', money(s.creditRefundedMinor));
+    doc.moveDown(0.5);
+    doc.fontSize(12).fillColor('#14213D').text('Transactions');
+    doc.moveDown(0.3);
+    doc.fontSize(10).fillColor('#333333');
+
+    for (const e of statement.entries.slice(0, 400)) {
+      const delta = BigInt(e.deltaMinor);
+      const sign = delta > 0n ? '+' : delta < 0n ? '-' : ' ';
+      doc.text(
+        `${formatDate(e.date)}  ${STATEMENT_LABELS[e.type] ?? e.type}  ${sign}${formatMinor(delta < 0n ? -delta : delta)}  => ${money(e.balanceAfterMinor)}`,
+        { indent: 10 },
+      );
+    }
+
+    doc.moveDown(0.6);
+    doc.fontSize(12).fillColor('#14213D').text(`Closing balance: ${money(s.closingBalanceMinor)}`, { align: 'right' });
+
+    doc.moveDown(1);
+    doc.fontSize(8).fillColor('#777777').text(
+      'All amounts in ETB. This statement reflects the exact account ledger at generation time.',
+      { align: 'center' },
+    );
+
+    doc.end();
+  });
+}
+
+export function statementToExcel(statement: MemberStatement): Promise<Buffer> {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'MembaPay';
+  workbook.created = new Date();
+  const money = (minor: string): number => Number(BigInt(minor)) / 100;
+
+  const sheet = workbook.addWorksheet('Statement');
+  sheet.columns = [
+    { header: 'Date', key: 'date', width: 14 },
+    { header: 'Entry', key: 'entry', width: 30 },
+    { header: 'Description', key: 'description', width: 40 },
+    { header: 'Amount (ETB)', key: 'amount', width: 16 },
+    { header: 'Change (ETB)', key: 'delta', width: 16 },
+    { header: 'Balance (ETB)', key: 'balance', width: 18 },
+    { header: 'Reference', key: 'reference', width: 22 },
+  ];
+  sheet.getRow(1).font = { bold: true };
+  for (const e of statement.entries) {
+    sheet.addRow({
+      date: e.date,
+      entry: STATEMENT_LABELS[e.type] ?? e.type,
+      description: e.description,
+      amount: money(e.amountMinor),
+      delta: money(e.deltaMinor),
+      balance: money(e.balanceAfterMinor),
+      reference: e.receiptNumber ?? e.referenceId ?? '',
+    });
+  }
+
+  const summary = workbook.addWorksheet('Summary');
+  summary.columns = [
+    { header: 'Metric', key: 'metric', width: 32 },
+    { header: 'Value (ETB)', key: 'value', width: 18 },
+  ];
+  summary.getRow(1).font = { bold: true };
+  const s = statement.summary;
+  const metrics: Array<[string, number | string]> = [
+    ['Member', `${statement.member.fullName} (${statement.member.memberNumber})`],
+    ['Period', `${statement.from ?? 'start'} to ${statement.to ?? 'today'}`],
+    ['Charges', money(s.chargesMinor)],
+    ['Penalties charged', money(s.penaltiesMinor)],
+    ['Penalties waived', money(s.waivedMinor)],
+    ['Payments received', money(s.paymentsMinor)],
+    ['Payments reversed', money(s.reversedMinor)],
+    ['Credit received', money(s.creditReceivedMinor)],
+    ['Credit applied', money(s.creditAllocatedMinor)],
+    ['Credit refunded', money(s.creditRefundedMinor)],
+    ['Opening balance', money(s.openingBalanceMinor)],
+    ['Closing balance', money(s.closingBalanceMinor)],
+  ];
+  for (const [metric, value] of metrics) summary.addRow({ metric, value });
 
   return workbook.xlsx.writeBuffer().then((buf) => Buffer.from(buf as ArrayBuffer));
 }

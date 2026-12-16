@@ -4,7 +4,10 @@ import { asyncHandler, ok } from '../middleware/errorHandler';
 import { requireAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
 import * as memberService from '../services/memberService';
-import { optionalMinorAmount, phone } from '../middleware/schemas';
+import * as memberStatementService from '../services/memberStatementService';
+import * as smsService from '../services/smsService';
+import { calendarDate, optionalMinorAmount, phone } from '../middleware/schemas';
+import { errors } from '../lib/errors';
 
 const router = Router();
 router.use(requireAuth);
@@ -71,6 +74,14 @@ router.post(
 );
 
 router.get(
+  '/duplicates',
+  asyncHandler(async (_req, res) => {
+    const result = await memberService.findDuplicatePhones();
+    ok(res, result);
+  }),
+);
+
+router.get(
   '/:id',
   asyncHandler(async (req, res) => {
     const result = await memberService.getMember(req.params.id);
@@ -90,6 +101,51 @@ router.post(
   '/:id/summary',
   asyncHandler(async (req, res) => {
     const result = await memberService.getMemberSummary(req.params.id);
+    ok(res, result);
+  }),
+);
+
+const statementQuerySchema = z.object({
+  from: calendarDate.optional(),
+  to: calendarDate.optional(),
+});
+
+router.get(
+  '/:id/statement',
+  asyncHandler(async (req, res) => {
+    const parsed = statementQuerySchema.safeParse({ from: req.query.from, to: req.query.to });
+    if (!parsed.success) throw errors.validation('Invalid statement date range');
+    const result = await memberStatementService.getMemberStatement(req.params.id, parsed.data);
+    ok(res, result);
+  }),
+);
+
+const smsHistoryQuerySchema = z.object({
+  status: z.enum(['PENDING', 'QUEUED', 'SENT', 'DELIVERED', 'SIMULATED', 'FAILED', 'CANCELLED']).optional(),
+  messageType: z
+    .enum([
+      'DUE_REMINDER',
+      'DUE_TODAY',
+      'OVERDUE',
+      'PENALTY',
+      'BALANCE_UPDATE',
+      'PAYMENT_CONFIRMATION',
+      'ADVANCE_CONFIRMATION',
+      'SCHEDULE_CHANGE',
+      'MANUAL',
+    ])
+    .optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(200).optional(),
+});
+
+router.get(
+  '/:id/sms',
+  asyncHandler(async (req, res) => {
+    if (!(await memberService.memberExists(req.params.id))) throw errors.notFound('Member not found');
+    const parsed = smsHistoryQuerySchema.safeParse(req.query);
+    if (!parsed.success) throw errors.validation('Invalid SMS history query');
+    const result = await smsService.listSmsLogs({ memberId: req.params.id, ...parsed.data });
     ok(res, result);
   }),
 );

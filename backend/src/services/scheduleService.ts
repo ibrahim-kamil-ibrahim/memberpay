@@ -38,6 +38,8 @@ export interface CreateScheduleInput {
   gracePeriodDays?: number;
   endDate?: CalendarDate | null;
   notes?: string | null;
+  /** Per-schedule penalty rule override; null/omitted = use the global rule. */
+  penaltyRuleId?: string | null;
 }
 
 export interface UpdateScheduleInput {
@@ -50,6 +52,8 @@ export interface UpdateScheduleInput {
   customRecurrence?: CustomRecurrence | null;
   /** Move future occurrences to the new due day (default true for dueDate changes). */
   applyToFutureOccurrences?: boolean;
+  /** Assign (id) or clear (null) the per-schedule penalty rule. */
+  penaltyRuleId?: string | null;
 }
 
 export interface ScheduleDto {
@@ -68,6 +72,7 @@ export interface ScheduleDto {
   status: ScheduleStatus;
   endDate: CalendarDate | null;
   notes: string | null;
+  penaltyRuleId: string | null;
   createdAt: string;
   updatedAt: string;
   balance?: {
@@ -308,6 +313,19 @@ export async function refreshScheduleDueDates(tx: Tx, scheduleId: string): Promi
 // Commands
 // ---------------------------------------------------------------------------
 
+/**
+ * A schedule may only point at a penalty rule that exists and is not
+ * archived (archiving a rule detaches every assignment in the same tx).
+ * Passing null means "back to the global rule".
+ */
+async function assertPenaltyRuleAssignable(ruleId: string | null | undefined, tx?: Tx): Promise<void> {
+  if (!ruleId) return;
+  const client = tx ?? prisma;
+  const rule = await client.penaltyRule.findUnique({ where: { id: ruleId }, select: { id: true, deletedAt: true } });
+  if (!rule) throw errors.notFound('Penalty rule not found');
+  if (rule.deletedAt) throw errors.conflict('That penalty rule is archived — restore it before assigning it');
+}
+
 export async function createSchedule(
   input: CreateScheduleInput,
   ctx: { adminId: string; ip?: string; userAgent?: string },
@@ -342,6 +360,8 @@ export async function createSchedule(
 
   const firstDue = firstOccurrenceDate({ startDate: input.startDate, recurrenceType: input.recurrenceType, custom });
 
+  await assertPenaltyRuleAssignable(input.penaltyRuleId);
+
   const schedule = await withTransaction(async (tx) => {
     const created = await tx.paymentSchedule.create({
       data: {
@@ -357,6 +377,7 @@ export async function createSchedule(
         status: 'ACTIVE',
         endDate: input.endDate ? new Date(`${input.endDate}T00:00:00.000Z`) : null,
         notes: input.notes?.trim() || null,
+        penaltyRuleId: input.penaltyRuleId ?? null,
       },
     });
 
@@ -410,6 +431,7 @@ export async function updateSchedule(
   if (input.amountMinor !== undefined && input.amountMinor <= 0n) {
     throw errors.validation('Payment amount must be greater than zero');
   }
+  if (input.penaltyRuleId !== undefined) await assertPenaltyRuleAssignable(input.penaltyRuleId);
 
   const result = await withTransaction(async (tx) => {
     const data: Prisma.PaymentScheduleUpdateInput = {};
@@ -423,6 +445,7 @@ export async function updateSchedule(
     if (input.endDate !== undefined) data.endDate = input.endDate ? new Date(`${input.endDate}T00:00:00.000Z`) : null;
     if (input.notes !== undefined) data.notes = input.notes?.trim() || null;
     if (input.customRecurrence !== undefined) data.customRecurrence = (input.customRecurrence ?? undefined) as never;
+    if (input.penaltyRuleId !== undefined) data.penaltyRule = input.penaltyRuleId ? { connect: { id: input.penaltyRuleId } } : { disconnect: true };
 
     if (Object.keys(data).length) await tx.paymentSchedule.update({ where: { id }, data });
 
@@ -610,6 +633,7 @@ export function scheduleToDto(schedule: {
   status: ScheduleStatus;
   endDate: Date | null;
   notes: string | null;
+  penaltyRuleId?: string | null;
   createdAt: Date;
   updatedAt: Date;
   member?: { fullName: string; memberNumber: string };
@@ -630,6 +654,7 @@ export function scheduleToDto(schedule: {
     status: schedule.status,
     endDate: schedule.endDate ? toCalendarDate(schedule.endDate) : null,
     notes: schedule.notes,
+    penaltyRuleId: schedule.penaltyRuleId ?? null,
     createdAt: schedule.createdAt.toISOString(),
     updatedAt: schedule.updatedAt.toISOString(),
   };

@@ -17,6 +17,8 @@ class PaymentHistoryScreen extends StatefulWidget {
 class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   final _searchCtrl = TextEditingController();
   String _methodFilter = 'ALL';
+  String _typeFilter = 'ALL';
+  String _reversedFilter = 'ALL'; // ALL | ACTIVE | REVERSED
   bool _loading = true;
   String? _error;
   List<Map<String, dynamic>> _items = [];
@@ -48,12 +50,221 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
     }
   }
 
+  /// Badge color for the server-computed payment type.
+  Color _typeColor(String? type) => switch (type) {
+        'ADVANCE' => AppColors.primaryBlue,
+        'OVERPAYMENT' => AppColors.warning,
+        'PARTIAL' => AppColors.warning,
+        'CREDIT_APPLIED' => AppColors.textSecondary,
+        'FULL' => AppColors.success,
+        _ => AppColors.textSecondary,
+      };
+
+  String _typeLabel(String? type, AppStrings s) => type ?? 'LEGACY'; // legacy rows predate type tracking
+
+  /// Full payment detail with allocations + reverse action.
+  Future<void> _openDetail(Map<String, dynamic> p) async {
+    final s = AppStrings.of(context.read<LocaleCubit>().state);
+    final id = p['id'].toString();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetCtx) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.7,
+        minChildSize: 0.4,
+        builder: (sheetCtx, scrollCtrl) => FutureBuilder<Map<String, dynamic>>(
+          future: sl<PaymentsRepository>().getPayment(id),
+          builder: (context, snap) {
+            if (snap.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snap.hasError) {
+              return Padding(
+                padding: const EdgeInsets.all(AppSpacing.lg),
+                child: ErrorStateView(
+                  message: snap.error.toString(),
+                  retryLabel: s.retry,
+                  onRetry: () => setState(() {}),
+                ),
+              );
+            }
+            final d = snap.data!;
+            final reversed = d['reversedAt'] != null;
+            final allocations = (d['allocations'] as List? ?? [])
+                .map((e) => Map<String, dynamic>.from(e as Map))
+                .toList();
+            return ListView(
+              controller: scrollCtrl,
+              padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.lg),
+              children: [
+                Text(d['memberName']?.toString() ?? '', style: AppTypography.cardHeading),
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  '${d['methodCustom'] ?? d['method']} • ${d['paymentDate']} • ${d['receiptNumber'] ?? ''}',
+                  style: AppTypography.supporting,
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  children: [
+                    Chip(
+                      label: Text(_typeLabel(d['type']?.toString(), s)),
+                      backgroundColor: _typeColor(d['type']?.toString()).withValues(alpha: 0.12),
+                      labelStyle: TextStyle(color: _typeColor(d['type']?.toString()), fontWeight: FontWeight.w600, fontSize: 12),
+                      side: BorderSide.none,
+                    ),
+                    if (reversed) ...[
+                      const SizedBox(width: AppSpacing.sm),
+                      Chip(
+                        label: Text(s.reversed),
+                        backgroundColor: AppColors.danger.withValues(alpha: 0.12),
+                        labelStyle: const TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600, fontSize: 12),
+                        side: BorderSide.none,
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  MoneyFormat.formatMinor(d['amountMinor'] ?? '0'),
+                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: AppColors.primaryNavy),
+                ),
+                if (d['transactionReference'] != null) ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  Text('${s.transactionReference}: ${d['transactionReference']}', style: AppTypography.supporting),
+                ],
+                if (reversed) ...[
+                  const SizedBox(height: AppSpacing.sm),
+                  Container(
+                    padding: const EdgeInsets.all(AppSpacing.sm),
+                    decoration: BoxDecoration(
+                      color: AppColors.danger.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                    ),
+                    child: Text(
+                      '${s.reversed}: ${d['reversalReason'] ?? ''}',
+                      style: const TextStyle(color: AppColors.danger, fontSize: 13),
+                    ),
+                  ),
+                ],
+                if (d['notes'] != null && d['notes'].toString().isNotEmpty) ...[
+                  const SizedBox(height: AppSpacing.sm),
+                  Text('${s.notes}: ${d['notes']}', style: AppTypography.supporting),
+                ],
+                if (allocations.isNotEmpty) ...[
+                  const SizedBox(height: AppSpacing.lg),
+                  Text(s.selectInstallments, style: AppTypography.cardHeading),
+                  const SizedBox(height: AppSpacing.xs),
+                  ...allocations.map((a) {
+                    final principal = BigInt.tryParse(a['principalMinor']?.toString() ?? '0') ?? BigInt.zero;
+                    final penalty = BigInt.tryParse(a['penaltyMinor']?.toString() ?? '0') ?? BigInt.zero;
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.receipt_long_outlined, size: 20, color: AppColors.textSecondary),
+                      title: Text(MoneyFormat.formatMinor(a['amountMinor'] ?? '0')),
+                      subtitle: Text(
+                        '${s.installmentDue} ${MoneyFormat.formatMinor(principal)} + ${s.penaltyCharged} ${MoneyFormat.formatMinor(penalty)}',
+                        style: AppTypography.supporting,
+                      ),
+                    );
+                  }),
+                ],
+                if (!reversed) ...[
+                  const SizedBox(height: AppSpacing.lg),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.undo, size: 18),
+                      label: Text(s.reversePayment),
+                      style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
+                      onPressed: () async {
+                        Navigator.pop(sheetCtx);
+                        await _reverseFlow(d, s);
+                      },
+                    ),
+                  ),
+                ],
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Reason dialog → reverse API → refresh list.
+  Future<void> _reverseFlow(Map<String, dynamic> payment, AppStrings s) async {
+    final reasonCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dlgCtx) => AlertDialog(
+        title: Text(s.reversePayment),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(s.reverseWarning, style: AppTypography.supporting),
+            const SizedBox(height: AppSpacing.md),
+            TextField(
+              controller: reasonCtrl,
+              maxLines: 2,
+              decoration: InputDecoration(labelText: s.reversalReason),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dlgCtx, false), child: Text(s.cancel)),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () => Navigator.pop(dlgCtx, true),
+            child: Text(s.reversePayment),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final reason = reasonCtrl.text.trim();
+    if (reason.length < 2) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.requiredField), backgroundColor: AppColors.danger),
+        );
+      }
+      return;
+    }
+    try {
+      await sl<PaymentsRepository>().reversePayment(payment['id'].toString(), reason: reason);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.reversed), backgroundColor: AppColors.success),
+        );
+        await _load();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString()), backgroundColor: AppColors.danger),
+        );
+      }
+    } finally {
+      reasonCtrl.dispose();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context.watch<LocaleCubit>().state);
     final q = _searchCtrl.text.trim().toLowerCase();
     final filtered = _items.where((p) {
       if (_methodFilter != 'ALL' && (p['method'] ?? '').toString() != _methodFilter) return false;
+      if (_typeFilter != 'ALL') {
+        final t = (p['type'] ?? '').toString();
+        if (_typeFilter == 'LEGACY' ? t.isNotEmpty : t != _typeFilter) return false;
+      }
+      if (_reversedFilter == 'ACTIVE' && p['reversedAt'] != null) return false;
+      if (_reversedFilter == 'REVERSED' && p['reversedAt'] == null) return false;
       if (q.isEmpty) return true;
       final name = (p['memberName'] ?? '').toString().toLowerCase();
       final rcp = (p['receiptNumber'] ?? '').toString().toLowerCase();
@@ -124,6 +335,36 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                   }).toList(),
                 ),
               ),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+                child: Row(
+                  children: [
+                    ...['FULL', 'PARTIAL', 'ADVANCE', 'OVERPAYMENT', 'LEGACY'].map((t) {
+                      return Padding(
+                        padding: const EdgeInsets.only(right: AppSpacing.sm),
+                        child: FilterChip(
+                          label: Text(t),
+                          selected: _typeFilter == t,
+                          onSelected: (_) => setState(() => _typeFilter = _typeFilter == t ? 'ALL' : t),
+                        ),
+                      );
+                    }),
+                    const SizedBox(width: AppSpacing.md),
+                    ...['ACTIVE', 'REVERSED'].map((r) {
+                      return Padding(
+                        padding: const EdgeInsets.only(right: AppSpacing.sm),
+                        child: FilterChip(
+                          label: Text(r == 'REVERSED' ? s.reversed : s.filterAll),
+                          selected: _reversedFilter == r,
+                          onSelected: (_) =>
+                              setState(() => _reversedFilter = _reversedFilter == r ? 'ALL' : r),
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              ),
               Expanded(
                 child: _loading
                     ? const LoadingStateView()
@@ -142,20 +383,89 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                                       margin: const EdgeInsets.only(bottom: AppSpacing.compact),
                                       child: ListTile(
                                         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: 6),
+                                        onTap: () => _openDetail(p),
                                         leading: Container(
                                           width: 44,
                                           height: 44,
                                           decoration: BoxDecoration(
-                                            color: AppColors.success.withValues(alpha: 0.10),
+                                            color: (p['reversedAt'] != null
+                                                    ? AppColors.danger
+                                                    : AppColors.success)
+                                                .withValues(alpha: 0.10),
                                             borderRadius: BorderRadius.circular(12),
                                           ),
-                                          child: const Icon(Icons.check_circle_outline, color: AppColors.success),
+                                          child: Icon(
+                                            p['reversedAt'] != null
+                                                ? Icons.undo
+                                                : Icons.check_circle_outline,
+                                            color: p['reversedAt'] != null
+                                                ? AppColors.danger
+                                                : AppColors.success,
+                                          ),
                                         ),
-                                        title: Text((p['memberName'] ?? p['receiptNumber'] ?? 'Payment').toString(), style: AppTypography.cardHeading),
-                                        subtitle: Text('${p['method']} • ${p['paymentDate']} • ${p['receiptNumber'] ?? ''}', style: AppTypography.supporting),
+                                        title: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                (p['memberName'] ?? p['receiptNumber'] ?? 'Payment').toString(),
+                                                style: AppTypography.cardHeading,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            if (p['type'] != null) ...[
+                                              const SizedBox(width: AppSpacing.xs),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: _typeColor(p['type']?.toString()).withValues(alpha: 0.12),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  _typeLabel(p['type']?.toString(), s),
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: _typeColor(p['type']?.toString()),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                            if (p['reversedAt'] != null) ...[
+                                              const SizedBox(width: AppSpacing.xs),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: AppColors.danger.withValues(alpha: 0.12),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  s.reversed,
+                                                  style: const TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: AppColors.danger,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                        subtitle: Text(
+                                          '${p['methodCustom'] ?? p['method']} • ${p['paymentDate']} • ${p['receiptNumber'] ?? ''}',
+                                          style: AppTypography.supporting,
+                                        ),
                                         trailing: Text(
                                           MoneyFormat.formatMinor(p['amountMinor'] ?? 0),
-                                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.success),
+                                          style: TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w700,
+                                            color: p['reversedAt'] != null
+                                                ? AppColors.textSecondary
+                                                : AppColors.success,
+                                            decoration: p['reversedAt'] != null
+                                                ? TextDecoration.lineThrough
+                                                : null,
+                                          ),
                                         ),
                                       ),
                                     );

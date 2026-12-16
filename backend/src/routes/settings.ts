@@ -14,6 +14,10 @@ const updateSettingSchema = z.object({
   description: z.string().max(300).optional(),
 });
 
+const paymentMethodsSchema = z.object({
+  custom: z.array(z.string().min(1).max(60)).max(50),
+});
+
 router.get(
   '/',
   asyncHandler(async (_req, res) => {
@@ -86,6 +90,35 @@ router.put(
   }),
 );
 
+router.get(
+  '/payment-methods',
+  asyncHandler(async (_req, res) => {
+    ok(res, await settingsService.getPaymentMethods());
+  }),
+);
+
+router.put(
+  '/payment-methods',
+  validateBody(paymentMethodsSchema),
+  asyncHandler(async (req: Request, res) => {
+    const custom = [...new Set(req.body.custom.map((m: string) => m.trim()).filter((m: string) => m.length > 0))];
+    const merged = { custom };
+    await settingsService.setSetting('payment_methods', merged, {
+      adminId: req.adminId!,
+      description: 'Custom payment method names',
+    });
+    await recordAudit({
+      adminId: req.adminId!,
+      action: 'SETTING_UPDATED',
+      entityType: 'setting',
+      entityId: 'payment_methods',
+      after: { custom },
+      ip: req.clientIp,
+    });
+    ok(res, merged);
+  }),
+);
+
 router.put(
   '/:key',
   validateBody(updateSettingSchema),
@@ -96,12 +129,15 @@ router.put(
       adminId: req.adminId!,
       description: req.body.description,
     });
+    // The value goes in masked so secrets (e.g. sms_provider keys) never
+    // land in the audit trail in plain text.
+    const maskedValue = settingsService.maskSettings({ [key]: req.body.value })[key];
     await recordAudit({
       adminId: req.adminId!,
       action: 'SETTING_UPDATED',
       entityType: 'setting',
       entityId: key,
-      after: { key },
+      after: { key, value: maskedValue },
       ip: req.clientIp,
     });
     ok(res, { key, updated: true });
