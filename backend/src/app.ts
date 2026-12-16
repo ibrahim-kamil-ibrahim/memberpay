@@ -6,6 +6,7 @@ import swaggerUi from 'swagger-ui-express';
 import { env } from './config/env';
 import { prisma } from './db/prisma';
 import { requestContext } from './middleware/requestContext';
+import { requireAuth } from './middleware/auth';
 import { apiLimiter } from './middleware/rateLimit';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { openApiSpec } from './docs/openapi';
@@ -53,8 +54,8 @@ export function createApp(): express.Express {
 
   // Debug: reveal this server's outbound public IP (needed for provider IP
   // whitelists such as GeezSMS) and verify the configured GeezSMS token via
-  // the balance endpoint. Harmless — no secrets are returned.
-  app.get('/api/v1/debug/outbound-ip', async (_req, res) => {
+  // the balance endpoint. Admin-only (requireAuth).
+  app.get('/api/v1/debug/outbound-ip', requireAuth, async (_req, res) => {
     let ip: string | null = null;
     try {
       const r = await fetch('https://api.ipify.org?format=json', { signal: AbortSignal.timeout(8000) });

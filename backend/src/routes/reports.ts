@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { asyncHandler, ok } from '../middleware/errorHandler';
 import { requireAuth } from '../middleware/auth';
+import { exportLimiter } from '../middleware/rateLimit';
 import { z } from 'zod';
 import * as reportService from '../services/reportService';
 import { calendarDate } from '../middleware/schemas';
@@ -42,6 +43,7 @@ router.get(
 
 router.get(
   '/export/pdf',
+  exportLimiter,
   asyncHandler(async (req, res) => {
     const query = parseReportQuery(req.query as Record<string, unknown>);
     const report = await reportService.buildReport(query);
@@ -62,6 +64,7 @@ router.get(
 
 router.get(
   '/export/excel',
+  exportLimiter,
   asyncHandler(async (req, res) => {
     const query = parseReportQuery(req.query as Record<string, unknown>);
     const report = await reportService.buildReport(query);
@@ -82,6 +85,7 @@ router.get(
 
 router.get(
   '/statement/:memberId/export/pdf',
+  exportLimiter,
   asyncHandler(async (req, res) => {
     const query = parseStatementQuery(req.query as Record<string, unknown>);
     const statement = await reportService.getMemberStatementExport(req.params.memberId, query);
@@ -105,6 +109,7 @@ router.get(
 
 router.get(
   '/statement/:memberId/export/excel',
+  exportLimiter,
   asyncHandler(async (req, res) => {
     const query = parseStatementQuery(req.query as Record<string, unknown>);
     const statement = await reportService.getMemberStatementExport(req.params.memberId, query);

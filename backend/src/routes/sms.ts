@@ -2,6 +2,7 @@ import { Router, Request } from 'express';
 import { z } from 'zod';
 import { asyncHandler, ok } from '../middleware/errorHandler';
 import { requireAuth } from '../middleware/auth';
+import { smsLimiter } from '../middleware/rateLimit';
 import { validateBody } from '../middleware/validate';
 import { calendarDate, phone, uuid } from '../middleware/schemas';
 import * as smsService from '../services/smsService';
@@ -66,6 +67,7 @@ router.get(
 
 router.post(
   '/send',
+  smsLimiter,
   validateBody(sendSmsSchema),
   asyncHandler(async (req, res) => {
     const result = await smsService.sendManualSms(req.body, ctx(req));
@@ -107,6 +109,7 @@ router.post(
  */
 router.post(
   '/test',
+  smsLimiter,
   asyncHandler(async (req, res) => {
     const { phone, message } = req.body as { phone?: string; message?: string };
 

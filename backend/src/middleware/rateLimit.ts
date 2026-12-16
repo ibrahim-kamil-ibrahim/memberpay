@@ -1,18 +1,21 @@
 import rateLimit, { RateLimitRequestHandler } from 'express-rate-limit';
 import { env, isTest } from '../config/env';
-import { errors } from '../lib/errors';
 
 function handler(): void {
   // handled by the JSON limiter below
 }
 
-const jsonLimiter = (message: string): RateLimitRequestHandler =>
-  rateLimit({
-    windowMs: env.RATE_LIMIT_WINDOW_MS,
-    max: env.RATE_LIMIT_MAX,
+function skipInTest(): boolean {
+  return isTest && process.env.ENABLE_RATE_LIMIT_TESTS !== 'true';
+}
+
+function jsonLimiter(message: string, windowMs: number, max: number): RateLimitRequestHandler {
+  return rateLimit({
+    windowMs,
+    max,
     standardHeaders: true,
     legacyHeaders: false,
-    skip: () => isTest && process.env.ENABLE_RATE_LIMIT_TESTS !== 'true',
+    skip: skipInTest,
     handler: (_req, res) => {
       res.status(429).json({
         success: false,
@@ -20,9 +23,12 @@ const jsonLimiter = (message: string): RateLimitRequestHandler =>
       });
     },
   });
+}
 
 export const apiLimiter: RateLimitRequestHandler = jsonLimiter(
   'Too many requests from this client, please try again shortly.',
+  env.RATE_LIMIT_WINDOW_MS,
+  env.RATE_LIMIT_MAX,
 );
 
 export const authLimiter: RateLimitRequestHandler = rateLimit({
@@ -30,7 +36,7 @@ export const authLimiter: RateLimitRequestHandler = rateLimit({
   max: env.AUTH_RATE_LIMIT_MAX,
   standardHeaders: true,
   legacyHeaders: false,
-  skip: () => isTest && process.env.ENABLE_RATE_LIMIT_TESTS !== 'true',
+  skip: skipInTest,
   handler: (_req, res) => {
     res.status(429).json({
       success: false,
@@ -42,18 +48,28 @@ export const authLimiter: RateLimitRequestHandler = rateLimit({
   },
 });
 
-export const smsLimiter: RateLimitRequestHandler = rateLimit({
-  windowMs: 60 * 1000,
-  max: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: () => isTest && process.env.ENABLE_RATE_LIMIT_TESTS !== 'true',
-  handler: (_req, res) => {
-    res.status(429).json({
-      success: false,
-      error: { code: 'RATE_LIMITED', message: 'SMS sending rate limit exceeded.' },
-    });
-  },
-});
+export const smsLimiter: RateLimitRequestHandler = jsonLimiter(
+  'SMS sending rate limit exceeded.',
+  env.SMS_RATE_LIMIT_WINDOW_MS,
+  env.SMS_RATE_LIMIT_MAX,
+);
+
+export const exportLimiter: RateLimitRequestHandler = jsonLimiter(
+  'Report export rate limit exceeded.',
+  env.EXPORT_RATE_LIMIT_WINDOW_MS,
+  env.EXPORT_RATE_LIMIT_MAX,
+);
+
+export const recoveryLimiter: RateLimitRequestHandler = jsonLimiter(
+  'Too many recovery requests. Please wait before trying again.',
+  env.RECOVERY_RATE_LIMIT_WINDOW_MS,
+  env.RECOVERY_RATE_LIMIT_MAX,
+);
+
+export const penaltyScanLimiter: RateLimitRequestHandler = jsonLimiter(
+  'Penalty scan rate limit exceeded.',
+  env.PENALTY_SCAN_RATE_LIMIT_WINDOW_MS,
+  env.PENALTY_SCAN_RATE_LIMIT_MAX,
+);
 
 export { handler as noopRateLimitHandler };

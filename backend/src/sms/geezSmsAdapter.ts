@@ -138,7 +138,13 @@ export class GeezSmsAdapter implements SmsAdapter {
 
       // Log every attempt: phone, status, provider response, timestamp.
       // Log the request URL with token masked — never the raw token.
-      const maskedUrl = `${GEEZSMS_ENDPOINT}?${params.toString().replace(new RegExp(`token=${token}`, 'i'), 'token=[MASKED]')}`;
+      // Build the logged URL from a COPY of the params with the token
+      // replaced by a mask. Never build a RegExp from the token.
+      const maskedParams = new URLSearchParams();
+      for (const [key, value] of params.entries()) {
+        maskedParams.set(key, key === 'token' ? '[MASKED]' : value);
+      }
+      const maskedUrl = `${GEEZSMS_ENDPOINT}?${maskedParams.toString()}`;
       console.log(
         `[GeezSMS] attempt 1/1 url=${maskedUrl} phone=${phone} http=${response.status} ` +
           `ok=${ok} response=${text.slice(0, 200)} at=${new Date().toISOString()}`,

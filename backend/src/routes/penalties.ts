@@ -2,6 +2,7 @@ import { Router, Request } from 'express';
 import { z } from 'zod';
 import { asyncHandler, ok } from '../middleware/errorHandler';
 import { requireAuth } from '../middleware/auth';
+import { penaltyScanLimiter } from '../middleware/rateLimit';
 import { validateBody } from '../middleware/validate';
 import { calendarDate, minorAmount, optionalMinorAmount, uuid } from '../middleware/schemas';
 import * as penaltyService from '../services/penaltyService';
@@ -185,6 +186,7 @@ router.post(
 
 router.post(
   '/run-scan',
+  penaltyScanLimiter,
   asyncHandler(async (_req, res) => {
     const result = await penaltyService.applyPenaltiesForAllSchedules();
     ok(res, {

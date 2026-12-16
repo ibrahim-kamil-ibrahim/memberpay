@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, ok } from '../middleware/errorHandler';
 import { validateBody } from '../middleware/validate';
-import { authLimiter } from '../middleware/rateLimit';
+import { authLimiter, recoveryLimiter } from '../middleware/rateLimit';
 import { passwordPolicy, uuid } from '../middleware/schemas';
 import { requireAuth } from '../middleware/auth';
 import * as authService from '../services/authService';
@@ -113,6 +113,7 @@ router.post(
 router.post(
   '/request-recovery',
   authLimiter,
+  recoveryLimiter,
   validateBody(recoveryRequestSchema),
   asyncHandler(async (req, res) => {
     const result = await authService.requestRecovery(req.body.username, req.body.setupToken);
@@ -123,6 +124,7 @@ router.post(
 router.post(
   '/reset-password',
   authLimiter,
+  recoveryLimiter,
   validateBody(recoveryResetSchema),
   asyncHandler(async (req, res) => {
     await authService.resetPassword(req.body.recoveryToken, req.body.newPassword);
