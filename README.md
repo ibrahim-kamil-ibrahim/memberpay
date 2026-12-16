@@ -87,7 +87,7 @@ There is exactly **one admin account** (enforced by a database trigger). Members
 
 ### Job queue
 
-- Jobs live in the `notification_jobs` table; an in-process scheduler drains them every 3 seconds (Postgres backend — no Redis needed).
+- Jobs live in the `notification_jobs` table; an in-process scheduler drains them every 3 seconds (default `QUEUE_BACKEND=postgres` — no Redis needed; Redis is optional and only required when `QUEUE_BACKEND=bullmq`).
 - Every job carries an **idempotency key** (e.g. `auto:OVERDUE:<occId>:<date>`), so a retry can never send the same SMS twice.
 - Stale jobs are reclaimed at boot; failed `SEND_SMS` jobs retry up to 3 times, then stay failed.
 
@@ -462,16 +462,36 @@ Base URL: `/api/v1`. Interactive Swagger docs: **`GET /api/docs`**.
 
 ## Environment Variables (from `.env.example`)
 
-```
-SMS_ENABLED=true
-SMS_PROVIDER=geezsms
-GEEZSMS_TOKEN=          # Set in Render/dashboard env (never commit)
-GEEZSMS_SENDER=OneCo    # Approved sender name
-GEEZSMS_SHORTCODE_ID=1525  # Approved shortcode
-DATABASE_URL=           # PostgreSQL connection string (never commit)
-BASE_URL=http://localhost:4000
-APP_TIMEZONE=Africa/Addis_Ababa   # Calendar decisions never use server-local time
-```
+| Variable | Default | Purpose |
+|---|---|---|
+| `NODE_ENV` | `development` | Runtime mode (`development` / `test` / `production`) |
+| `PORT` | `4000` | HTTP port |
+| `DATABASE_URL` | — | PostgreSQL connection string (never commit) |
+| `REDIS_URL` | — | Redis connection; optional, only needed when `QUEUE_BACKEND=bullmq` |
+| `QUEUE_BACKEND` | `postgres` | Job queue backend: `postgres` (default, in-process) or `bullmq` (Redis) |
+| `WORKER_ENABLED` | `true` | Run the background worker/scanner |
+| `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | — | 32+ char secrets (never commit) |
+| `JWT_ACCESS_TTL` / `JWT_REFRESH_TTL` | `30m` / `30d` | Access/refresh token lifetimes |
+| `CORS_ORIGINS` | `*` | Comma-separated origins; in production set explicit origins (the API logs a loud warning if `*` or unset in production) |
+| `TRUST_PROXY` | `false` | Set `true` behind a TLS-terminating proxy (e.g. Render) |
+| `LOG_LEVEL` | `info` | Log level |
+| `APP_TIMEZONE` | `Africa/Addis_Ababa` | Calendar timezone used for all date decisions |
+| `CURRENCY` / `CURRENCY_SYMBOL` | `ETB` / `Birr` | Display currency |
+| `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | `60000` / `300` | Global API rate limit |
+| `AUTH_RATE_LIMIT_MAX` | `8` | Auth endpoint rate limit |
+| `MAX_LOGIN_ATTEMPTS` / `LOGIN_LOCK_MINUTES` | `5` / `15` | Login attempt cap and lock duration |
+| `SMS_RATE_LIMIT_MAX` / `SMS_RATE_LIMIT_WINDOW_MS` | `30` / `60000` | SMS send/test rate limit |
+| `EXPORT_RATE_LIMIT_MAX` / `EXPORT_RATE_LIMIT_WINDOW_MS` | `5` / `60000` | Report export rate limit |
+| `RECOVERY_RATE_LIMIT_MAX` / `RECOVERY_RATE_LIMIT_WINDOW_MS` | `3` / `3600000` | Password recovery endpoints rate limit |
+| `PENALTY_SCAN_RATE_LIMIT_MAX` / `PENALTY_SCAN_RATE_LIMIT_WINDOW_MS` | `5` / `60000` | `POST /penalties/run-scan` rate limit |
+| `BASE_URL` | `http://localhost:4000` | Public base URL |
+| `SETUP_TOKEN` | — | One-time token for creating the first admin |
+| `SMS_ENABLED` / `SMS_PROVIDER` | `true` / — | SMS switch; provider `geezsms`, `console` or `httpApi` |
+| `GEEZSMS_SENDER` / `GEEZSMS_SHORTCODE_ID` | — | GeezSMS sender / shortcode (contract: sender=OneCo, shortcode_id=1525) |
+| `SMS_FAILURE_THRESHOLD` | `5` | Consecutive live-send failures before the loud provider alert |
+| `SENTRY_DSN` | — | Opt-in error tracking; without it no events leave the process |
+| `BACKUP_KEEP` | `14` | Local backup files retained |
+| `BACKUP_PASSPHRASE` | — | Passphrase for encrypting local backups (optional) |
 
 ## Timezone
 

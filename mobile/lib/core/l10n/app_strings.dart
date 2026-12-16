@@ -82,6 +82,8 @@ class AppStrings {
   String get penaltyManagement => isOm ? 'Bulchiinsa Adabbii' : 'Penalty Management';
   String get smsCenter => isOm ? 'Wiirtuu SMS' : 'SMS Center';
   String get smsTemplates => isOm ? 'Unkaalee SMS' : 'SMS Templates';
+  String sendResultSummary(int queued, int skipped) =>
+      isOm ? 'Qaybtii: $queued • Harsaleen: $skipped' : 'Queued: $queued • Skipped: $skipped';
   String get reports => isOm ? 'Gabaasa Faayinaansii' : 'Financial Reports';
   String get adminProfile => isOm ? 'Profaayila Bulchaa' : 'Admin Profile';
 

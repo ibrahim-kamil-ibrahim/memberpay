@@ -9,6 +9,8 @@ import { requestContext } from './middleware/requestContext';
 import { requireAuth } from './middleware/auth';
 import { apiLimiter } from './middleware/rateLimit';
 import { getProviderHealth } from './sms/providerHealth';
+import { logger } from './lib/logger';
+import { wildcardCorsWarning } from './lib/cors';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { openApiSpec } from './docs/openapi';
 
@@ -31,6 +33,10 @@ export function createApp(): express.Express {
   }
 
   app.use(helmet());
+  const corsWarning = wildcardCorsWarning(env);
+  if (corsWarning) {
+    logger.warn(corsWarning);
+  }
   const origins = env.CORS_ORIGINS === '*' ? '*' : env.CORS_ORIGINS.split(',').map((s) => s.trim());
   app.use(cors({ origin: origins, credentials: true }));
   app.use(compression());

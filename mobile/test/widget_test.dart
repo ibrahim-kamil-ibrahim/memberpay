@@ -26,6 +26,11 @@ void main() {
     expect(AppStrings.of('om').members, 'Miseensota');
   });
 
+  test('AppStrings sendResultSummary formats the bulk-send result', () {
+    expect(AppStrings.of('en').sendResultSummary(5, 2), 'Queued: 5 • Skipped: 2');
+    expect(AppStrings.of('om').sendResultSummary(5, 2), 'Qaybtii: 5 • Harsaleen: 2');
+  });
+
   testWidgets('LoginScreen validates empty fields and renders MembaPay branding', (tester) async {
     final repo = _MockAuthRepo();
     final authCubit = AuthCubit(repo);
