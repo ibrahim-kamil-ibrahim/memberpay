@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/money_format.dart';
 import '../../shared/widgets/common_widgets.dart';
 import '../members/members_cubit.dart';
+import 'models/payment_models.dart';
 import 'payments_repository.dart';
 
 class RecordPaymentScreen extends StatefulWidget {
@@ -27,7 +28,7 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
   String? _memberId;
   String _method = 'CASH';
   String _allocationMode = 'OLDEST';
-  List<Map<String, dynamic>> _openOccurrences = [];
+  List<OpenInstallment> _openOccurrences = [];
   final Set<String> _selectedOccurrenceIds = {};
   bool _loadingOccurrences = false;
   bool _sendSms = true;
@@ -83,9 +84,7 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
     try {
       final items = await sl<PaymentsRepository>().listOccurrencesForPayment(_memberId!);
       setState(() {
-        _openOccurrences = items
-            .where((o) => o['status'] == 'OPEN' || o['status'] == 'PARTIALLY_PAID')
-            .toList();
+        _openOccurrences = items.map(OpenInstallment.fromJson).where((o) => o.isOpen).toList();
       });
     } catch (_) {
       if (mounted) setState(() => _openOccurrences = []);
@@ -203,12 +202,9 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
         'sendConfirmationSms': _sendSms,
         if (_notesCtrl.text.trim().isNotEmpty) 'notes': _notesCtrl.text.trim(),
       });
-      final payment = result['payment'] as Map<String, dynamic>?;
-      final type = payment?['type']?.toString();
-      final creditMinor = BigInt.tryParse(result['creditMinor']?.toString() ?? '0') ?? BigInt.zero;
-      final receipt = payment?['receiptNumber']?.toString() ?? '';
+      final payment = RecordPaymentResult.fromJson(result);
       if (mounted) {
-        await _showResultDialog(type: type, creditMinor: creditMinor, receipt: receipt);
+        await _showResultDialog(result: payment);
         if (mounted) context.pop(true);
       }
     } catch (e) {
@@ -221,8 +217,10 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
   }
 
   /// Shows the server-computed payment type and any credit created.
-  Future<void> _showResultDialog({String? type, required BigInt creditMinor, required String receipt}) async {
+  Future<void> _showResultDialog({required RecordPaymentResult result}) async {
     final s = AppStrings.of(context.read<LocaleCubit>().state);
+    final type = result.payment?.type;
+    final receipt = result.payment?.receiptNumber ?? '';
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -234,10 +232,10 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
             if (receipt.isNotEmpty) Text('${s.receiptLabel}: $receipt'),
             const SizedBox(height: AppSpacing.sm),
             Text('${s.paymentType}: ${type ?? '—'}'),
-            if (creditMinor > BigInt.zero) ...[
+            if (result.creditMinor > BigInt.zero) ...[
               const SizedBox(height: AppSpacing.sm),
               Text(
-                '${s.creditAdded}: ${MoneyFormat.formatMinor(creditMinor)}',
+                '${s.creditAdded}: ${MoneyFormat.formatMinor(result.creditMinor)}',
                 style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.success),
               ),
             ],
@@ -517,23 +515,22 @@ class _RecordPaymentScreenState extends State<RecordPaymentScreen> {
                                           Text(s.selectInstallments, style: AppTypography.supporting),
                                           const SizedBox(height: AppSpacing.xs),
                                           ..._openOccurrences.map((o) {
-                                            final id = o['id'].toString();
-                                            final checked = _selectedOccurrenceIds.contains(id);
+                                            final checked = _selectedOccurrenceIds.contains(o.id);
                                             return CheckboxListTile(
                                               dense: true,
                                               contentPadding: EdgeInsets.zero,
                                               value: checked,
                                               title: Text(
-                                                '${o['dueDate'] ?? ''} • ${MoneyFormat.formatMinor(BigInt.tryParse(o['amountMinor']?.toString() ?? '0') ?? BigInt.zero)}',
+                                                '${o.dueDate ?? ''} • ${MoneyFormat.formatMinor(o.amountMinor)}',
                                               ),
-                                              subtitle: o['member'] != null
-                                                  ? Text(o['member']['fullName']?.toString() ?? '', style: AppTypography.supporting)
+                                              subtitle: o.memberName != null
+                                                  ? Text(o.memberName!, style: AppTypography.supporting)
                                                   : null,
                                               onChanged: (v) => setState(() {
                                                 if (v == true) {
-                                                  _selectedOccurrenceIds.add(id);
+                                                  _selectedOccurrenceIds.add(o.id);
                                                 } else {
-                                                  _selectedOccurrenceIds.remove(id);
+                                                  _selectedOccurrenceIds.remove(o.id);
                                                 }
                                               }),
                                             );

@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/money_format.dart';
 import '../../shared/widgets/common_widgets.dart';
 import '../members/members_cubit.dart';
+import 'models/payment_models.dart';
 import 'payments_repository.dart';
 
 /// Chronological running-balance statement for a single member, plus an
@@ -129,9 +130,9 @@ class _MemberStatementScreenState extends State<MemberStatementScreen> {
     if (confirmed != true || !mounted) return;
 
     setState(() => _applying = true);
-    Map<String, dynamic>? result;
+    ApplyCreditResult? result;
     try {
-      result = await sl<PaymentsRepository>().applyMemberCredit(widget.memberId);
+      result = ApplyCreditResult.fromJson(await sl<PaymentsRepository>().applyMemberCredit(widget.memberId));
     } on ApiException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -153,7 +154,7 @@ class _MemberStatementScreenState extends State<MemberStatementScreen> {
     if (mounted) await _load();
   }
 
-  Future<void> _showApplyResult(Map<String, dynamic> result) async {
+  Future<void> _showApplyResult(ApplyCreditResult result) async {
     if (!mounted) return;
     await showDialog<void>(
       context: context,
@@ -165,9 +166,9 @@ class _MemberStatementScreenState extends State<MemberStatementScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _resultRow(dlg.appliedToInstallments, _minor(result['appliedMinor'])),
-              _resultRow(dlg.stayedAsCredit, _minor(result['stayedAsCreditMinor'])),
-              _resultRow(dlg.openCharges, '${result['occurrenceCount'] ?? 0}'),
+              _resultRow(dlg.appliedToInstallments, _minor(result.appliedMinor)),
+              _resultRow(dlg.stayedAsCredit, _minor(result.stayedAsCreditMinor)),
+              _resultRow(dlg.openCharges, '${result.occurrenceCount}'),
             ],
           ),
           actions: [

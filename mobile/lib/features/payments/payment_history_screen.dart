@@ -5,6 +5,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/money_format.dart';
 import '../../shared/widgets/common_widgets.dart';
+import 'models/payment_models.dart';
 import 'payments_repository.dart';
 
 class PaymentHistoryScreen extends StatefulWidget {
@@ -21,7 +22,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   String _reversedFilter = 'ALL'; // ALL | ACTIVE | REVERSED
   bool _loading = true;
   String? _error;
-  List<Map<String, dynamic>> _items = [];
+  List<PaymentRecord> _items = [];
 
   @override
   void initState() {
@@ -42,7 +43,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
     });
     try {
       final list = await sl<PaymentsRepository>().listPayments();
-      setState(() => _items = list);
+      setState(() => _items = list.map(PaymentRecord.fromJson).toList());
     } catch (e) {
       setState(() => _error = e.toString());
     } finally {
@@ -63,9 +64,9 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   String _typeLabel(String? type, AppStrings s) => type ?? 'LEGACY'; // legacy rows predate type tracking
 
   /// Full payment detail with allocations + reverse action.
-  Future<void> _openDetail(Map<String, dynamic> p) async {
+  Future<void> _openDetail(PaymentRecord p) async {
     final s = AppStrings.of(context.read<LocaleCubit>().state);
-    final id = p['id'].toString();
+    final id = p.id;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -74,8 +75,8 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
         expand: false,
         initialChildSize: 0.7,
         minChildSize: 0.4,
-        builder: (sheetCtx, scrollCtrl) => FutureBuilder<Map<String, dynamic>>(
-          future: sl<PaymentsRepository>().getPayment(id),
+        builder: (sheetCtx, scrollCtrl) => FutureBuilder<PaymentDetail>(
+          future: sl<PaymentsRepository>().getPayment(id).then(PaymentDetail.fromJson),
           builder: (context, snap) {
             if (snap.connectionState != ConnectionState.done) {
               return const Center(child: CircularProgressIndicator());
@@ -91,27 +92,26 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
               );
             }
             final d = snap.data!;
-            final reversed = d['reversedAt'] != null;
-            final allocations = (d['allocations'] as List? ?? [])
-                .map((e) => Map<String, dynamic>.from(e as Map))
-                .toList();
+            final payment = d.payment;
+            final reversed = payment.isReversed;
+            final allocations = d.allocations;
             return ListView(
               controller: scrollCtrl,
               padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.lg),
               children: [
-                Text(d['memberName']?.toString() ?? '', style: AppTypography.cardHeading),
+                Text(payment.displayName, style: AppTypography.cardHeading),
                 const SizedBox(height: AppSpacing.xs),
                 Text(
-                  '${d['methodCustom'] ?? d['method']} • ${d['paymentDate']} • ${d['receiptNumber'] ?? ''}',
+                  '${payment.displayMethod} • ${payment.paymentDate ?? ''} • ${payment.receiptNumber ?? ''}',
                   style: AppTypography.supporting,
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 Row(
                   children: [
                     Chip(
-                      label: Text(_typeLabel(d['type']?.toString(), s)),
-                      backgroundColor: _typeColor(d['type']?.toString()).withValues(alpha: 0.12),
-                      labelStyle: TextStyle(color: _typeColor(d['type']?.toString()), fontWeight: FontWeight.w600, fontSize: 12),
+                      label: Text(_typeLabel(payment.type, s)),
+                      backgroundColor: _typeColor(payment.type).withValues(alpha: 0.12),
+                      labelStyle: TextStyle(color: _typeColor(payment.type), fontWeight: FontWeight.w600, fontSize: 12),
                       side: BorderSide.none,
                     ),
                     if (reversed) ...[
@@ -127,12 +127,12 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 Text(
-                  MoneyFormat.formatMinor(d['amountMinor'] ?? '0'),
+                  MoneyFormat.formatMinor(payment.amountMinor),
                   style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: AppColors.primaryNavy),
                 ),
-                if (d['transactionReference'] != null) ...[
+                if (payment.transactionReference != null) ...[
                   const SizedBox(height: AppSpacing.xs),
-                  Text('${s.transactionReference}: ${d['transactionReference']}', style: AppTypography.supporting),
+                  Text('${s.transactionReference}: ${payment.transactionReference}', style: AppTypography.supporting),
                 ],
                 if (reversed) ...[
                   const SizedBox(height: AppSpacing.sm),
@@ -143,29 +143,27 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                       borderRadius: BorderRadius.circular(AppRadius.sm),
                     ),
                     child: Text(
-                      '${s.reversed}: ${d['reversalReason'] ?? ''}',
+                      '${s.reversed}: ${payment.reversalReason ?? ''}',
                       style: const TextStyle(color: AppColors.danger, fontSize: 13),
                     ),
                   ),
                 ],
-                if (d['notes'] != null && d['notes'].toString().isNotEmpty) ...[
+                if (payment.notes != null && payment.notes!.isNotEmpty) ...[
                   const SizedBox(height: AppSpacing.sm),
-                  Text('${s.notes}: ${d['notes']}', style: AppTypography.supporting),
+                  Text('${s.notes}: ${payment.notes}', style: AppTypography.supporting),
                 ],
                 if (allocations.isNotEmpty) ...[
                   const SizedBox(height: AppSpacing.lg),
                   Text(s.selectInstallments, style: AppTypography.cardHeading),
                   const SizedBox(height: AppSpacing.xs),
                   ...allocations.map((a) {
-                    final principal = BigInt.tryParse(a['principalMinor']?.toString() ?? '0') ?? BigInt.zero;
-                    final penalty = BigInt.tryParse(a['penaltyMinor']?.toString() ?? '0') ?? BigInt.zero;
                     return ListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.receipt_long_outlined, size: 20, color: AppColors.textSecondary),
-                      title: Text(MoneyFormat.formatMinor(a['amountMinor'] ?? '0')),
+                      title: Text(MoneyFormat.formatMinor(a.amountMinor)),
                       subtitle: Text(
-                        '${s.installmentDue} ${MoneyFormat.formatMinor(principal)} + ${s.penaltyCharged} ${MoneyFormat.formatMinor(penalty)}',
+                        '${s.installmentDue} ${MoneyFormat.formatMinor(a.principalMinor)} + ${s.penaltyCharged} ${MoneyFormat.formatMinor(a.penaltyMinor)}',
                         style: AppTypography.supporting,
                       ),
                     );
@@ -181,7 +179,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                       style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
                       onPressed: () async {
                         Navigator.pop(sheetCtx);
-                        await _reverseFlow(d, s);
+                        await _reverseFlow(payment, s);
                       },
                     ),
                   ),
@@ -195,8 +193,8 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
   }
 
   /// Reason dialog → reverse API → refresh list.
-  Future<void> _reverseFlow(Map<String, dynamic> payment, AppStrings s) async {
-    final reasonCtrl = TextEditingController();
+  Future<void> _reverseFlow(PaymentRecord payment, AppStrings s) async {
+    var reason = '';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dlgCtx) => AlertDialog(
@@ -208,9 +206,9 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
             Text(s.reverseWarning, style: AppTypography.supporting),
             const SizedBox(height: AppSpacing.md),
             TextField(
-              controller: reasonCtrl,
               maxLines: 2,
               decoration: InputDecoration(labelText: s.reversalReason),
+              onChanged: (v) => reason = v,
             ),
           ],
         ),
@@ -225,8 +223,8 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
       ),
     );
     if (confirmed != true) return;
-    final reason = reasonCtrl.text.trim();
-    if (reason.length < 2) {
+    final trimmed = reason.trim();
+    if (trimmed.length < 2) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(s.requiredField), backgroundColor: AppColors.danger),
@@ -235,7 +233,7 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
       return;
     }
     try {
-      await sl<PaymentsRepository>().reversePayment(payment['id'].toString(), reason: reason);
+      await sl<PaymentsRepository>().reversePayment(payment.id, reason: trimmed);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(s.reversed), backgroundColor: AppColors.success),
@@ -248,8 +246,6 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
           SnackBar(content: Text(e.toString()), backgroundColor: AppColors.danger),
         );
       }
-    } finally {
-      reasonCtrl.dispose();
     }
   }
 
@@ -258,23 +254,20 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
     final s = AppStrings.of(context.watch<LocaleCubit>().state);
     final q = _searchCtrl.text.trim().toLowerCase();
     final filtered = _items.where((p) {
-      if (_methodFilter != 'ALL' && (p['method'] ?? '').toString() != _methodFilter) return false;
+      if (_methodFilter != 'ALL' && (p.method ?? '') != _methodFilter) return false;
       if (_typeFilter != 'ALL') {
-        final t = (p['type'] ?? '').toString();
+        final t = p.type ?? '';
         if (_typeFilter == 'LEGACY' ? t.isNotEmpty : t != _typeFilter) return false;
       }
-      if (_reversedFilter == 'ACTIVE' && p['reversedAt'] != null) return false;
-      if (_reversedFilter == 'REVERSED' && p['reversedAt'] == null) return false;
+      if (_reversedFilter == 'ACTIVE' && p.isReversed) return false;
+      if (_reversedFilter == 'REVERSED' && !p.isReversed) return false;
       if (q.isEmpty) return true;
-      final name = (p['memberName'] ?? '').toString().toLowerCase();
-      final rcp = (p['receiptNumber'] ?? '').toString().toLowerCase();
+      final name = (p.memberName ?? '').toLowerCase();
+      final rcp = (p.receiptNumber ?? '').toLowerCase();
       return name.contains(q) || rcp.contains(q);
     }).toList();
 
-    final totalMinor = filtered.fold<BigInt>(
-      BigInt.zero,
-      (sum, p) => sum + (BigInt.tryParse((p['amountMinor'] ?? '0').toString()) ?? BigInt.zero),
-    );
+    final totalMinor = filtered.fold<BigInt>(BigInt.zero, (sum, p) => sum + p.amountMinor);
 
     return Scaffold(
       appBar: AppBar(title: Text(s.paymentHistory)),
@@ -388,17 +381,17 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                                           width: 44,
                                           height: 44,
                                           decoration: BoxDecoration(
-                                            color: (p['reversedAt'] != null
+                                            color: (p.isReversed
                                                     ? AppColors.danger
                                                     : AppColors.success)
                                                 .withValues(alpha: 0.10),
                                             borderRadius: BorderRadius.circular(12),
                                           ),
                                           child: Icon(
-                                            p['reversedAt'] != null
+                                            p.isReversed
                                                 ? Icons.undo
                                                 : Icons.check_circle_outline,
-                                            color: p['reversedAt'] != null
+                                            color: p.isReversed
                                                 ? AppColors.danger
                                                 : AppColors.success,
                                           ),
@@ -407,30 +400,30 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                                           children: [
                                             Expanded(
                                               child: Text(
-                                                (p['memberName'] ?? p['receiptNumber'] ?? 'Payment').toString(),
+                                                p.displayName,
                                                 style: AppTypography.cardHeading,
                                                 overflow: TextOverflow.ellipsis,
                                               ),
                                             ),
-                                            if (p['type'] != null) ...[
+                                            if (p.type != null) ...[
                                               const SizedBox(width: AppSpacing.xs),
                                               Container(
                                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                                 decoration: BoxDecoration(
-                                                  color: _typeColor(p['type']?.toString()).withValues(alpha: 0.12),
+                                                  color: _typeColor(p.type).withValues(alpha: 0.12),
                                                   borderRadius: BorderRadius.circular(6),
                                                 ),
                                                 child: Text(
-                                                  _typeLabel(p['type']?.toString(), s),
+                                                  _typeLabel(p.type, s),
                                                   style: TextStyle(
                                                     fontSize: 10,
                                                     fontWeight: FontWeight.w700,
-                                                    color: _typeColor(p['type']?.toString()),
+                                                    color: _typeColor(p.type),
                                                   ),
                                                 ),
                                               ),
                                             ],
-                                            if (p['reversedAt'] != null) ...[
+                                            if (p.isReversed) ...[
                                               const SizedBox(width: AppSpacing.xs),
                                               Container(
                                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -451,18 +444,18 @@ class _PaymentHistoryScreenState extends State<PaymentHistoryScreen> {
                                           ],
                                         ),
                                         subtitle: Text(
-                                          '${p['methodCustom'] ?? p['method']} • ${p['paymentDate']} • ${p['receiptNumber'] ?? ''}',
+                                          '${p.displayMethod} • ${p.paymentDate ?? ''} • ${p.receiptNumber ?? ''}',
                                           style: AppTypography.supporting,
                                         ),
                                         trailing: Text(
-                                          MoneyFormat.formatMinor(p['amountMinor'] ?? 0),
+                                          MoneyFormat.formatMinor(p.amountMinor),
                                           style: TextStyle(
                                             fontSize: 15,
                                             fontWeight: FontWeight.w700,
-                                            color: p['reversedAt'] != null
+                                            color: p.isReversed
                                                 ? AppColors.textSecondary
                                                 : AppColors.success,
-                                            decoration: p['reversedAt'] != null
+                                            decoration: p.isReversed
                                                 ? TextDecoration.lineThrough
                                                 : null,
                                           ),
