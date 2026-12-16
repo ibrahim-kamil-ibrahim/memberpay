@@ -12,10 +12,17 @@ backend/logs/
 
 # Logs and ad-hoc output from local runs
 *.log
+log.txt
 server_output.txt
 tsc_out.txt
 tsc_output.txt
 tsc_errors.txt
+
+# Local backup output (scripts under backend/src/scripts write here)
+backups/
+
+# Standalone dev-only HTML tool (Super Admin SMS Console); not app source
+sms-dashboard/
 
 # Stray files from local experiments and stale duplicates of src/routes
 server.js
