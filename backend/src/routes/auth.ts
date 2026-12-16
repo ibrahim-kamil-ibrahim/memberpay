@@ -116,7 +116,7 @@ router.post(
   recoveryLimiter,
   validateBody(recoveryRequestSchema),
   asyncHandler(async (req, res) => {
-    const result = await authService.requestRecovery(req.body.username, req.body.setupToken);
+    const result = await authService.requestRecovery(req.body.username, req.body.setupToken, req.clientIp);
     ok(res, result);
   }),
 );
@@ -127,7 +127,7 @@ router.post(
   recoveryLimiter,
   validateBody(recoveryResetSchema),
   asyncHandler(async (req, res) => {
-    await authService.resetPassword(req.body.recoveryToken, req.body.newPassword);
+    await authService.resetPassword(req.body.recoveryToken, req.body.newPassword, req.clientIp);
     ok(res, { reset: true });
   }),
 );

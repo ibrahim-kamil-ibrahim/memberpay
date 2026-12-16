@@ -155,8 +155,9 @@ model Admin {
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
-  refreshTokens RefreshToken[]
-  auditLogs     AuditLog[]
+  refreshTokens  RefreshToken[]
+  recoveryTokens RecoveryToken[]
+  auditLogs      AuditLog[]
   receipts      PaymentReceipt[]
   payments      Payment[]
   reversedPayments Payment[] @relation("PaymentReversal")
@@ -588,4 +589,22 @@ model RefreshToken {
 
   @@index([adminId, expiresAt])
   @@map("refresh_tokens")
+}
+
+// ---------------------------------------------------------------------------
+// 14. recovery_tokens — one-time-use password recovery
+// ---------------------------------------------------------------------------
+
+model RecoveryToken {
+  id        String    @id @default(uuid()) @db.Uuid @map("id")
+  tokenHash String    @unique @map("token_hash")
+  adminId   String    @db.Uuid @map("admin_id")
+  admin     Admin     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  requestIp String?   @map("request_ip")
+
+  @@index([adminId, expiresAt])
+  @@map("recovery_tokens")
 }

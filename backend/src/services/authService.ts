@@ -1,3 +1,4 @@
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { prisma, withTransaction, Tx } from '../db/prisma';
 import { env } from '../config/env';
 import { errors } from '../lib/errors';
@@ -10,6 +11,7 @@ import jwt from 'jsonwebtoken';
 const MAX_ATTEMPTS = env.MAX_LOGIN_ATTEMPTS;
 const LOCK_MINUTES = env.LOGIN_LOCK_MINUTES;
 const REFRESH_TTL_MS = parseTtlMs(env.JWT_REFRESH_TTL, 30 * 24 * 60 * 60 * 1000);
+const RECOVERY_TTL_MS = 15 * 60 * 1000;
 
 function parseTtlMs(ttl: string, fallback: number): number {
   const m = /^(\d+)([smhd])$/.exec(ttl.trim());
@@ -17,6 +19,15 @@ function parseTtlMs(ttl: string, fallback: number): number {
   const n = Number(m[1]);
   const unit = m[2] === 's' ? 1000 : m[2] === 'm' ? 60_000 : m[2] === 'h' ? 3_600_000 : 86_400_000;
   return n * unit;
+}
+
+/** Constant-time comparison so responses cannot reveal how much of the
+ *  deployment SETUP_TOKEN was correct (length mismatch is not secret here). */
+function setupTokenMatches(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }
 
 export interface AuthContext {
@@ -266,22 +277,40 @@ interface RecoveryPayload {
  * There is no mail server: possession of the deployment SETUP_TOKEN proves
  * control of the installation and unlocks a short-lived recovery token.
  */
-export async function requestRecovery(username: string, setupToken: string): Promise<{ recoveryToken: string }> {
-  if (!env.SETUP_TOKEN || setupToken !== env.SETUP_TOKEN) {
+export async function requestRecovery(
+  username: string,
+  setupToken: string,
+  ip?: string,
+): Promise<{ recoveryToken: string }> {
+  if (!env.SETUP_TOKEN || !setupTokenMatches(setupToken, env.SETUP_TOKEN)) {
     throw errors.forbidden('Invalid deployment setup token');
   }
   const admin = await prisma.admin.findFirst({ where: { username: username.toLowerCase() } });
   if (!admin) throw errors.notFound('Administrator account not found');
-  const recoveryToken = jwt.sign({ sub: admin.id, type: 'recovery' }, env.JWT_ACCESS_SECRET, {
-    expiresIn: '15m',
-    issuer: 'membapay',
-    audience: 'membapay-admin',
+  const recoveryToken = jwt.sign(
+    { sub: admin.id, type: 'recovery', jti: randomUUID() },
+    env.JWT_ACCESS_SECRET,
+    { expiresIn: '15m', issuer: 'membapay', audience: 'membapay-admin' },
+  );
+  // jti keeps the hash unique even for two requests in the same second;
+  // only the hash is stored, never the raw token.
+  await prisma.recoveryToken.create({
+    data: {
+      tokenHash: sha256(recoveryToken),
+      adminId: admin.id,
+      expiresAt: new Date(Date.now() + RECOVERY_TTL_MS),
+      requestIp: ip ?? null,
+    },
   });
-  await recordAudit({ adminId: admin.id, action: 'AUTH_RECOVERY_REQUESTED', entityType: 'admin', entityId: admin.id });
+  await recordAudit({ adminId: admin.id, action: 'AUTH_RECOVERY_REQUESTED', entityType: 'admin', entityId: admin.id, ip });
   return { recoveryToken };
 }
 
-export async function resetPassword(recoveryToken: string, newPassword: string): Promise<void> {
+export async function resetPassword(
+  recoveryToken: string,
+  newPassword: string,
+  ip?: string,
+): Promise<void> {
   let payload: RecoveryPayload;
   try {
     payload = jwt.verify(recoveryToken, env.JWT_ACCESS_SECRET, {
@@ -291,21 +320,32 @@ export async function resetPassword(recoveryToken: string, newPassword: string):
   } catch {
     throw errors.unauthorized('Recovery token is invalid or expired');
   }
-  if (payload.type !== 'recovery') throw errors.unauthorized('Invalid token type');
+  if (payload.type !== 'recovery') throw errors.unauthorized('Recovery token is invalid or expired');
 
   const policy = checkPasswordPolicy(newPassword);
   if (!policy.ok) throw errors.validation('Password does not meet the policy', policy.errors);
 
   const hash = await hashPassword(newPassword);
+  const now = new Date();
+  const tokenHash = sha256(recoveryToken);
+
   await withTransaction(async (tx) => {
+    const stored = await tx.recoveryToken.findUnique({ where: { tokenHash } });
+    if (!stored || stored.usedAt || stored.expiresAt <= now || stored.adminId !== payload.sub) {
+      throw errors.unauthorized('Recovery token is invalid or expired');
+    }
+    // One-time use: consume this token and invalidate every other outstanding
+    // recovery token for the admin in the SAME transaction as the password change.
+    await tx.recoveryToken.updateMany({ where: { adminId: payload.sub }, data: { usedAt: now } });
     await tx.admin.update({
       where: { id: payload.sub },
       data: { passwordHash: hash, mustChangePassword: false, failedLoginCount: 0, lockedUntil: null, tokenVersion: { increment: 1 } },
     });
-    await tx.refreshToken.updateMany({ where: { adminId: payload.sub, revokedAt: null }, data: { revokedAt: new Date() } });
+    // Revoke ALL sessions for the admin.
+    await tx.refreshToken.updateMany({ where: { adminId: payload.sub, revokedAt: null }, data: { revokedAt: now } });
   });
   invalidateAdminCache(payload.sub);
-  await recordAudit({ adminId: payload.sub, action: 'AUTH_PASSWORD_RESET', entityType: 'admin', entityId: payload.sub });
+  await recordAudit({ adminId: payload.sub, action: 'AUTH_PASSWORD_RESET', entityType: 'admin', entityId: payload.sub, ip });
 }
 
 /**
@@ -319,7 +359,7 @@ export async function setupAdmin(input: {
   fullName: string;
   email?: string;
 }): Promise<PublicAdmin> {
-  if (!env.SETUP_TOKEN || input.setupToken !== env.SETUP_TOKEN) {
+  if (!env.SETUP_TOKEN || !setupTokenMatches(input.setupToken ?? '', env.SETUP_TOKEN)) {
     throw errors.forbidden('Invalid deployment setup token');
   }
   const existing = await prisma.admin.count();
