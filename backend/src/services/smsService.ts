@@ -459,6 +459,7 @@ export async function getSmsStats(from?: CalendarDate, to?: CalendarDate): Promi
   deliveredRate: number;
   providerDeliversLive: boolean;
   providerHealth: ProviderHealth;
+  failedJobs: number;
 }> {
   const where: Prisma.SmsLogWhereInput = {};
   if (from || to) {
@@ -467,10 +468,11 @@ export async function getSmsStats(from?: CalendarDate, to?: CalendarDate): Promi
       ...(to ? { lte: new Date(`${to}T23:59:59.999Z`) } : {}),
     };
   }
-  const [total, byStatus, byType] = await Promise.all([
+  const [total, byStatus, byType, failedJobs] = await Promise.all([
     prisma.smsLog.count({ where }),
     prisma.smsLog.groupBy({ by: ['status'], _count: true, where }),
     prisma.smsLog.groupBy({ by: ['messageType'], _count: true, where }),
+    prisma.notificationJob.count({ where: { status: 'FAILED', type: 'SEND_SMS' } }),
   ]);
   const statusMap: Record<string, number> = {};
   for (const s of byStatus) statusMap[s.status] = s._count;
@@ -489,6 +491,7 @@ export async function getSmsStats(from?: CalendarDate, to?: CalendarDate): Promi
     deliveredRate: liveTotal > 0 ? Math.round((delivered / liveTotal) * 1000) / 10 : 0,
     providerDeliversLive: provider.provider !== 'console',
     providerHealth: await getProviderHealth(),
+    failedJobs,
   };
 }
 

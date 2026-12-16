@@ -6,6 +6,7 @@ import { validateBody } from '../middleware/validate';
 import * as authService from '../services/authService';
 import { prisma } from '../db/prisma';
 import { recordAudit } from '../services/auditService';
+import { scrubSensitive } from '../lib/redact';
 
 const router = Router();
 router.use(requireAuth);
@@ -46,6 +47,47 @@ router.put(
     });
     const profile = await authService.getProfile(req.adminId!);
     ok(res, profile);
+  }),
+);
+
+router.get(
+  '/dead-letter-jobs',
+  asyncHandler(async (_req: Request, res) => {
+    const [count, rows] = await Promise.all([
+      prisma.notificationJob.count({ where: { status: 'FAILED' } }),
+      prisma.notificationJob.findMany({
+        where: { status: 'FAILED' },
+        orderBy: { updatedAt: 'desc' },
+        take: 50,
+        // payload is deliberately excluded: job payloads can contain phone
+        // numbers or other sensitive data.
+        select: {
+          id: true,
+          type: true,
+          attempts: true,
+          maxAttempts: true,
+          lastError: true,
+          relatedType: true,
+          relatedId: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+    ]);
+    ok(res, {
+      count,
+      items: rows.map((row) => ({
+        id: row.id,
+        type: row.type,
+        attempts: row.attempts,
+        maxAttempts: row.maxAttempts,
+        lastError: row.lastError ? scrubSensitive(row.lastError) : null,
+        relatedType: row.relatedType,
+        relatedId: row.relatedId,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      })),
+    });
   }),
 );
 

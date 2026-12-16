@@ -8,6 +8,7 @@ import { prisma } from './db/prisma';
 import { requestContext } from './middleware/requestContext';
 import { requireAuth } from './middleware/auth';
 import { apiLimiter } from './middleware/rateLimit';
+import { getProviderHealth } from './sms/providerHealth';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { openApiSpec } from './docs/openapi';
 
@@ -40,9 +41,20 @@ export function createApp(): express.Express {
   app.get('/api/v1/healthz', async (_req, res) => {
     try {
       await prisma.$queryRaw`SELECT 1`;
+      const providerHealth = await getProviderHealth();
       res.json({
         success: true,
-        data: { ok: true, db: 'up', environment: env.NODE_ENV, timezone: env.APP_TIMEZONE },
+        data: {
+          ok: true,
+          db: 'up',
+          environment: env.NODE_ENV,
+          timezone: env.APP_TIMEZONE,
+          // Summary only — never include provider errors or tokens.
+          smsProvider: {
+            consecutiveFailures: providerHealth.consecutiveFailures,
+            threshold: env.SMS_FAILURE_THRESHOLD,
+          },
+        },
       });
     } catch {
       res.status(503).json({

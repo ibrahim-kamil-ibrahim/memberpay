@@ -45,6 +45,9 @@ const EnvSchema = z.object({
 
   BASE_URL: z.string().default('http://localhost:4000'),
   SETUP_TOKEN: z.string().optional(),
+  SENTRY_DSN: z.string().optional(),
+  BACKUP_KEEP: z.coerce.number().default(14),
+  BACKUP_PASSPHRASE: z.string().optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

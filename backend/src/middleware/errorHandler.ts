@@ -4,6 +4,7 @@ import { AppError, errors } from '../lib/errors';
 import { logger } from '../lib/logger';
 import { isProd, isTest } from '../config/env';
 import { toJson } from '../lib/serialize';
+import { captureException } from '../lib/errorTracking';
 
 interface ApiErrorBody {
   success: false;
@@ -74,8 +75,17 @@ export function errorHandler(err: unknown, req: Request, res: Response, next: Ne
     adminId: req.adminId,
     err: err instanceof Error ? { message: err.message, stack: isProd ? undefined : err.stack } : err,
   };
-  if (appError.status >= 500) logger.error(logPayload, 'request failed');
-  else logger.warn(logPayload, 'request rejected');
+  if (appError.status >= 500) {
+    logger.error(logPayload, 'request failed');
+    captureException(err, {
+      requestId: req.requestId,
+      method: req.method,
+      path: req.path,
+      status: appError.status,
+      adminId: req.adminId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } else logger.warn(logPayload, 'request rejected');
 
   const body: ApiErrorBody = {
     success: false,
