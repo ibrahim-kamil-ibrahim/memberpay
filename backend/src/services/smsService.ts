@@ -23,8 +23,16 @@ export interface TemplateVars {
   [key: string]: string | undefined;
 }
 
+const MONEY_PLACEHOLDERS = new Set(['amount', 'penalty_amount', 'outstanding_amount', 'credit_amount']);
+
 export function renderTemplate(body: string, vars: TemplateVars): string {
-  return body.replace(/\{(\w+)\}/g, (match, key: string) => (key in vars && vars[key] !== undefined ? vars[key] as string : match));
+  // Money variables already carry the currency ("10.00 Birr"), so a literal
+  // currency word right after a money placeholder would render as
+  // "Birr Birr" / "Birr ETB". Drop just that redundant word.
+  const normalized = body.replace(/\{(\w+)\}\s+(?:Birr|ETB)\b/gi, (match, key: string) =>
+    MONEY_PLACEHOLDERS.has(key) ? `{${key}}` : match,
+  );
+  return normalized.replace(/\{(\w+)\}/g, (match, key: string) => (key in vars && vars[key] !== undefined ? vars[key] as string : match));
 }
 
 export function moneyVar(minor: bigint, symbol = 'Birr'): string {
